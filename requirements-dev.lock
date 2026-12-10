@@ -931,9 +931,9 @@ fastapi==0.162.0 \
     #   -c requirements.lock
     #   -r requirements.txt
     #   chainlit
-filelock==4.2.4 \
-    --hash=sha256:301241438c57936ef93f4243a94f2559022268bfcf9b375a9a72eb0f8db8358e \
-    --hash=sha256:c6d8663535e1650ee430507b4ffbac7b464dd64b7647ea0112a9f406499d163d
+filelock==4.4.2 \
+    --hash=sha256:6387bd4d45630542a034e393a66e014c9b65a31c5f384b8bdbe383084d9ff55d \
+    --hash=sha256:e7b6e583ddc6ed5c6989122d4d01ce7b3f7a7fbcf1399397cb6a35b0bec849ce
     # via
     #   -c requirements.lock
     #   cachecontrol
@@ -1689,9 +1689,9 @@ lxml==6.1.3 \
     #   lxml-html-clean
     #   trafilatura
     #   yfinance
-lxml-html-clean==0.4.6 \
-    --hash=sha256:cc037270ba500a65e7235409dcddcae8ef37300f26dea826b61d917bf0236880 \
-    --hash=sha256:ea9db067c3053854fd87f8d5a1cf01221dc893b54dbf6019c689052e05c64f22
+lxml-html-clean==0.4.7 \
+    --hash=sha256:840112c2c8a5698adf61adddc84dc978a882f4e0eb2e5639811559f9a96073e6 \
+    --hash=sha256:f93785f536c0a3fd595dabf9fc00aea2d1538ca7953227933576a3586f6f77e5
     # via
     #   -c requirements.lock
     #   lxml
@@ -2305,9 +2305,9 @@ ollama==0.6.3 \
     # via
     #   -c requirements.lock
     #   langchain-ollama
-opentelemetry-api==1.45.1 \
-    --hash=sha256:aa38ed19bcc084ba42782a73255b3582283eced7ad6dddbd6695189e69adfb75 \
-    --hash=sha256:b31553efa588ae44bc306f863c785c5333a9ecc091248c6ee68b4b6c87fdedfb
+opentelemetry-api==1.45.3 \
+    --hash=sha256:3b8b2769fffe5118a310c93639da9c02cbbcfde488866c721b0e7bc0d67a4ab5 \
+    --hash=sha256:7b9fcabfdfda5167446caa86641f085915fc1eb7ea9cbd23038c861f6a3c02bf
     # via
     #   -c requirements.lock
     #   fastapi
@@ -2357,42 +2357,42 @@ opentelemetry-api==1.45.1 \
     #   opentelemetry-sdk
     #   opentelemetry-semantic-conventions
     #   traceloop-sdk
-opentelemetry-exporter-http-transport==0.66b1 \
-    --hash=sha256:2f95404bdee7f9d2d529c7de56c7bd86d014d774d8fbf137810e0167f8a492bf \
-    --hash=sha256:443080203bf52586ce0b2ad901e8951c61833eab1aa539ae6f1f16fe9e8e7952
+opentelemetry-exporter-http-transport==0.66b3 \
+    --hash=sha256:1db30107f4d09d3bec11b00136f476123b4905ae4a7dc2aa2e20c1c30270c67f \
+    --hash=sha256:6816f65f30d5ea6e3d89ead9d17a5e3f7553cb45af2e820c42d16a19f6ec59ed
     # via
     #   -c requirements.lock
     #   opentelemetry-exporter-otlp-proto-http
-opentelemetry-exporter-otlp-common==0.66b1 \
-    --hash=sha256:00ff8592c3a7cb729ff3fdc7ffa12372c243bdf2163e80c180994d0c7bd83ee9 \
-    --hash=sha256:6b1403487a2185ac1feb45fd5546fdf8630ce71c36bcefaadf51e2130e9e23f9
-    # via
-    #   -c requirements.lock
-    #   opentelemetry-exporter-otlp-proto-grpc
-    #   opentelemetry-exporter-otlp-proto-http
-opentelemetry-exporter-otlp-proto-common==1.45.1 \
-    --hash=sha256:2e4adcc3a67bcf57804fc49514f0ef64974ca7590aa3491da389852b4a0628f6 \
-    --hash=sha256:2f446183ae7047b036226f1d846c41a834b0e8755ad13b51a51dd38952eb466c
+opentelemetry-exporter-otlp-common==0.66b3 \
+    --hash=sha256:3e0e1880e48b709352b0f902034d8c557ffb3258540f2337fb00e37281fbcac0 \
+    --hash=sha256:c63d3f4a7721c7df7753437ff85d8ea17d30e3b3274e15292dee99caa70531b1
     # via
     #   -c requirements.lock
     #   opentelemetry-exporter-otlp-proto-grpc
     #   opentelemetry-exporter-otlp-proto-http
-opentelemetry-exporter-otlp-proto-grpc==1.45.1 \
-    --hash=sha256:3b3dcfbfdcb4e35149fcf309972282054b45228f5c10547d0095d6578510a9a0 \
-    --hash=sha256:e42ecb789d2fc5d8145e3dadc3e2991c9f18cd166d7c7514e234702540274b76
+opentelemetry-exporter-otlp-proto-common==1.45.3 \
+    --hash=sha256:5ddb45dd134ed63078f04f687de87959d20f8933248530f607b5e2d6fc6530c7 \
+    --hash=sha256:6e063da136fe9a1df233eebcb528146c09c887d7e3a17df3c60c68d7d3dca3d3
+    # via
+    #   -c requirements.lock
+    #   opentelemetry-exporter-otlp-proto-grpc
+    #   opentelemetry-exporter-otlp-proto-http
+opentelemetry-exporter-otlp-proto-grpc==1.45.3 \
+    --hash=sha256:4f81254adc85c63a2119477483c49b1fdaaaa01f42391d6850273bae6424d69f \
+    --hash=sha256:636cc0eea9e89e747e555e47a36f5f32e0ed15d331b7e16df4f4e53a197ad378
     # via
     #   -c requirements.lock
     #   traceloop-sdk
-opentelemetry-exporter-otlp-proto-http==1.45.1 \
-    --hash=sha256:24a97cf3753c7fb52fad44a696e452ff371686339e2acf3309e2eda3d0230700 \
-    --hash=sha256:45c218405ce3fd879596924b1874bf9a8f6880206d61065c5a912c8e5c297fb7
+opentelemetry-exporter-otlp-proto-http==1.45.3 \
+    --hash=sha256:47ab5cfa0957f9fb606c02700d32fb7d76c93a95ed2a4ed3acacb477ff5743d6 \
+    --hash=sha256:d1d2a4eacd8c68de8c884ec90c6980e69c8dd206b9bf0c82356adee47e26f936
     # via
     #   -c requirements.lock
     #   langfuse
     #   traceloop-sdk
-opentelemetry-instrumentation==0.66b1 \
-    --hash=sha256:4c4aa14dc9a24a02325a9d4c42c4d0208dbb1374c2b1b8fe6c9392d59f3e1008 \
-    --hash=sha256:e79a510f7d87c72d95e964ddb42193a0d9a75668c027d980eab032ea1322a5ce
+opentelemetry-instrumentation==0.66b3 \
+    --hash=sha256:1b180c16b783b9ad0ffbe95f5a31867df3a2957d4b79b7128e152b6fd31fff87 \
+    --hash=sha256:fed05fca3f372e28ef6d66e0ae128c33cdd822b6926fd9d6ca2a24948b0d3447
     # via
     #   -c requirements.lock
     #   opentelemetry-instrumentation-agno
@@ -2517,9 +2517,9 @@ opentelemetry-instrumentation-llamaindex==0.62.4 \
     # via
     #   -c requirements.lock
     #   traceloop-sdk
-opentelemetry-instrumentation-logging==0.66b1 \
-    --hash=sha256:2250240ecb1fce36939f64eafd988832338684564fb4c7b401c9b9af0ee11d46 \
-    --hash=sha256:f13761110c52eecae9d7debedb0f88b46acc248c20437e97c2a5b3a2b4f96a02
+opentelemetry-instrumentation-logging==0.66b3 \
+    --hash=sha256:be774857e9cca1cfa07afbd8310fbf80746b410c4c298e0774d3722cc016b363 \
+    --hash=sha256:d57b5bf6736f64ffe517647cba93be9d2e76b88178395e375fa887c903bbe78d
     # via
     #   -c requirements.lock
     #   traceloop-sdk
@@ -2577,9 +2577,9 @@ opentelemetry-instrumentation-qdrant==0.62.4 \
     # via
     #   -c requirements.lock
     #   traceloop-sdk
-opentelemetry-instrumentation-redis==0.66b1 \
-    --hash=sha256:4e36651d553e63c8e8f4068d8a2362ae35ac5c9bbef53c27a0fcb96d9092dbb1 \
-    --hash=sha256:d6cc6aa473e23692ae1be9011e2cb3ae5894376158533a71f9710e1fb0906dc7
+opentelemetry-instrumentation-redis==0.66b3 \
+    --hash=sha256:16eb186a76f62d1d2641ad625d1b0db5de604a7070bc585518de3cf061993df1 \
+    --hash=sha256:213e63ce196c96c7f831fc6e45377001a6e7866d5a5095286cead789d49fd8f9
     # via
     #   -c requirements.lock
     #   traceloop-sdk
@@ -2589,9 +2589,9 @@ opentelemetry-instrumentation-replicate==0.62.4 \
     # via
     #   -c requirements.lock
     #   traceloop-sdk
-opentelemetry-instrumentation-requests==0.66b1 \
-    --hash=sha256:28578f72e68e3a5be3226c618ac9570ed360ef1dd22d5d6e0721c6905a4ccc67 \
-    --hash=sha256:7ba17d984a2bd876b88bf0aafcca27b5e3ff4c1821e0fe07641e380a3cf3a3a2
+opentelemetry-instrumentation-requests==0.66b3 \
+    --hash=sha256:746e127859cd9ed72289cf195c3ee5400d490f7e9f03062ee52605d09e1b5651 \
+    --hash=sha256:c1dd855258154330f40fbe75112ede14eab30c8ecaace5c582928984ba21398e
     # via
     #   -c requirements.lock
     #   traceloop-sdk
@@ -2601,15 +2601,15 @@ opentelemetry-instrumentation-sagemaker==0.62.4 \
     # via
     #   -c requirements.lock
     #   traceloop-sdk
-opentelemetry-instrumentation-sqlalchemy==0.66b1 \
-    --hash=sha256:a10043953fcba71911bf29a024f8cc337260c1ef0b4fc844b96cae0de0947baa \
-    --hash=sha256:aa30b10d880d7e91cf94b23a92ac85cec09ffddd8f0d40256d7c510e3dd33971
+opentelemetry-instrumentation-sqlalchemy==0.66b3 \
+    --hash=sha256:2249a35d7f63f576a7d90ee73c2f3f96f738dac05af2e5c6ccb53d70d2107434 \
+    --hash=sha256:f4a19f52f169640bfe3705cb6bd84e9b4184e1df3da152334df377c87da59bf9
     # via
     #   -c requirements.lock
     #   traceloop-sdk
-opentelemetry-instrumentation-threading==0.66b1 \
-    --hash=sha256:2c217359439d09ca4a4be524db368c05a3cc7f218b85e8086f22664db0a03538 \
-    --hash=sha256:94039c60603060d26524e31aed1181a5d153e43f58462d110dbeb4830687d7d7
+opentelemetry-instrumentation-threading==0.66b3 \
+    --hash=sha256:09fa1112d55752c3f79d6a1d1c770bdb09ec40c32f400f3c08726609802d8457 \
+    --hash=sha256:8046e6d8cf8e7d2fce6589428380594e5d371484990cca68653b336a840ee512
     # via
     #   -c requirements.lock
     #   traceloop-sdk
@@ -2625,9 +2625,9 @@ opentelemetry-instrumentation-transformers==0.62.4 \
     # via
     #   -c requirements.lock
     #   traceloop-sdk
-opentelemetry-instrumentation-urllib3==0.66b1 \
-    --hash=sha256:31e84a2ccfa86ca1d4f1209ea66c1f709c335348d5c487477d3843172efcc408 \
-    --hash=sha256:e48b448fed4a127e54c584c37a443c91d80d34b9f9de324af9a00cead8b338b8
+opentelemetry-instrumentation-urllib3==0.66b3 \
+    --hash=sha256:070e51bd15b33b2d3a00ddf68350288788af39b16c9e03cf8318e3800b49dc6a \
+    --hash=sha256:ab832df4b08c5c169d7efb3fb99c416ca2bf3e64d03bf0502b22d90462305ae5
     # via
     #   -c requirements.lock
     #   traceloop-sdk
@@ -2661,28 +2661,29 @@ opentelemetry-instrumentation-writer==0.62.4 \
     # via
     #   -c requirements.lock
     #   traceloop-sdk
-opentelemetry-proto==1.45.1 \
-    --hash=sha256:79e0fb95e4616691a469439238aa9224d75779b3e108e895d1aa125ab29ca77c \
-    --hash=sha256:f38e2a8413053c180cd3d2637fbb279673ec2f6a6e09c995aafa2f452c52b46e
+opentelemetry-proto==1.45.3 \
+    --hash=sha256:2d73eba02afff4d353d07b6c185762cdbf7af8376dd9a6674296e32a9992e6d2 \
+    --hash=sha256:5dcb9235a521ad06cdcf0931aa4c2bd51e620967925b567311a92180b79c9b49
     # via
     #   -c requirements.lock
     #   opentelemetry-exporter-otlp-proto-common
     #   opentelemetry-exporter-otlp-proto-grpc
     #   opentelemetry-exporter-otlp-proto-http
-opentelemetry-sdk==1.45.1 \
-    --hash=sha256:63d24a6ca645019a631e6a51999c73e93adcac1196ca640b8ae78a7cc4762bf3 \
-    --hash=sha256:c604c11dc429810812348989115fa44bd558772a3d7442afc43d024f2c250ca4
+opentelemetry-sdk==1.45.3 \
+    --hash=sha256:0d6b4bbcdbc9ef2c1bda5dfcbdd7a57e9a7d2ed36318e31ac7df48bfb46f235d \
+    --hash=sha256:59c446f0e5468b6b009abc6b256514a19fab8f1e57c876b21f7576392979c37e
     # via
     #   -c requirements.lock
+    #   -r requirements.txt
     #   langfuse
     #   opentelemetry-exporter-otlp-common
     #   opentelemetry-exporter-otlp-proto-grpc
     #   opentelemetry-exporter-otlp-proto-http
     #   opentelemetry-semantic-conventions-ai
     #   traceloop-sdk
-opentelemetry-semantic-conventions==0.66b1 \
-    --hash=sha256:497ca63bf383723411e8eaf60c8779e9877633c936bb641080adab59d0eb6ec8 \
-    --hash=sha256:d4cddeb4315490b35213f55e2bdc9ac54bb1e4d318927475bed62b35545e581b
+opentelemetry-semantic-conventions==0.66b3 \
+    --hash=sha256:4577d01d9310ac84eba75eee1a5d8ed8ba98c5381606b5eed8d463a095971fb1 \
+    --hash=sha256:49efda5c92de23ea4e4b52307ec920eebbcab5b77a1b036321371f5a6f75f005
     # via
     #   -c requirements.lock
     #   opentelemetry-instrumentation
@@ -2763,9 +2764,9 @@ opentelemetry-semantic-conventions-ai==0.5.1 \
     #   opentelemetry-instrumentation-weaviate
     #   opentelemetry-instrumentation-writer
     #   traceloop-sdk
-opentelemetry-util-http==0.66b1 \
-    --hash=sha256:047dea1a628031f857a5a32261dc0e955bc162d39993ed1cffb8f2cff5ba8a62 \
-    --hash=sha256:8f443d7abcaf29c4a07b373bbd31b5b39132c0ed3c27d015a59dc0323d5b1c58
+opentelemetry-util-http==0.66b3 \
+    --hash=sha256:c5ae22cea7c05784cd903b2fabc51e8b2c7d7dea96dc5c1def8976e42d3d1326 \
+    --hash=sha256:cc8ac5b422e1f4d999b97818f5c3a7818735a6bc1010c53279cdc2bfd835a62c
     # via
     #   -c requirements.lock
     #   opentelemetry-instrumentation-requests
@@ -3970,9 +3971,9 @@ soupsieve==2.10 ; python_full_version < '3.11.5' \
     # via
     #   -c requirements.lock
     #   beautifulsoup4
-soupsieve==3.0.4 ; python_full_version >= '3.11.5' \
-    --hash=sha256:8412826614f9c632227067d0985aeb9f584bd15efc852955430e097a9fe7afbf \
-    --hash=sha256:924fab84ae21604c19e175e1f39815eb6fa83ba23836e09e9de180925e5bc4c0
+soupsieve==4.1.4 ; python_full_version >= '3.11.5' \
+    --hash=sha256:03bbb16915c1e13a4746fdc84a97e5999888aae3208516604d7bfc786aba0aef \
+    --hash=sha256:9f12cb9fabef3bbde8eea07539412512960fe2320d67834b3c5be71d9aea522f
     # via
     #   -c requirements.lock
     #   beautifulsoup4
