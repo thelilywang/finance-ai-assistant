@@ -49,6 +49,7 @@
 | LLM-as-judge 審答案 | 成本高，串流下無法事前攔截 | 開放多使用者，或接入使用者上傳文件 | 2026-10-30 |
 | 回答過濾 markdown 圖片或外部連結 | 串流已經渲染，事後過濾擋不到；單人本機能外洩的只有問句（Chainlit `unsafe_allow_html` 已是 false） | 部署到正式環境或開放多使用者 | 2026-10-30 |
 | ingest 時用關鍵字黑名單過濾 | 容易繞過，也會誤殺財經新聞正文 | — | 2026-10-30 |
+| 改用 Pydantic AI 取代 LangGraph＋LangChain | 官方 `OllamaModel` 走 OpenAI 相容 `/v1`，傳不進 `num_ctx`，也拿不到 prefill／decode／load 耗時；工具迴圈內的指名補抓、提早收工、逾時收尾要重寫。收益只有依賴變少和串流寫法較簡潔 | 模型改用雲端 API；Pydantic AI 支援 Ollama 原生 API（含 `num_ctx`）；LangChain 升級或資安造成實際維護負擔 | 2026-12-09 |
 
 ---
 
@@ -1032,3 +1033,26 @@ CI 的 `pip-audit` 因 `requirements.lock` 的 pypdf 6.21.3 有 3 個新公布�
 | CLI logging | `setup_logging` 新增 `stream_level`；`src/cli.py` 啟動時呼叫並傳 `logging.WARNING` | `17e8fc7` |
 | 文件 | `PROJECT.md` 補 HTTP API；維護日誌精簡、10-28 MCP 補驗 | `a90ccf8` |
 | db 對 host 開放 | `docker-compose.yml` db 加 `5433:5432`；`config.py`、`.env.example` 的 `PGVECTOR_URL` 預設改為 5433 | `c7c32ec` |
+
+---
+
+## 2026-12-09　Pydantic AI 取代 LangGraph＋LangChain 評估　`LangGraph`
+
+**結論：不採用。** 專案流程由 LangGraph 的 `StateGraph`（`src/graph.py`，11 個節點，只有 agent⇄tools 這段由 LLM 決定走向）編排，模型與工具呼叫走 LangChain（`ChatOllama`、`with_structured_output`、`langchain-mcp-adapters`）；ingest 另外用 `OllamaEmbeddings`、`RecursiveCharacterTextSplitter`。Pydantic AI（以型別驗證為核心的 agent 框架）的 `Agent` 對應 LangChain 的模型與工具呼叫，`pydantic-graph` 對應 LangGraph。
+
+阻礙有四項：
+
+- **`num_ctx` 無法逐次傳入**：官方 `OllamaModel` 走 `/v1`，三個 LLM 實例的 `num_ctx` 不一致時，Ollama 會重新載入模型。
+- **耗時量測會斷**：`/v1` 回應沒有 `prompt_eval_duration`、`eval_duration`、`load_duration`，`_ollama_usage` 的延遲量測失效。
+- **推理開關要重新驗證**：tool 實例開推理、其他實例關推理，是 A/B 實測得來的設定，換框架後須重測。
+- **工具迴圈邏輯要重寫**：agent 節點的過期標的指名、`route_after_tools` 的提早收工、逾時以現有資料作答，都得改用 `agent.iter()` 與 history processor 實作。
+
+**取捨**：可移除 `langchain`、`langgraph` 等約五個依賴；三個入口（app、cli、api）的串流過濾可改用 `run_stream`；Langfuse v4 可接收 Pydantic AI 的 OTel span。代價是上述四項。也不建議只把 `extract_filters` 局部改用：兩套框架並存比單用任一套更差。
+
+**已知限制**：Pydantic AI 是否已有走 Ollama 原生 API 的 model，尚未從原始碼確認；觸發條件成立時先查這一點。
+
+### 改動內容
+
+| 項目 | 改動說明 | commit |
+|---|---|---|
+| 評估紀錄 | 「已評估不採用」新增一列；本章 | — |
