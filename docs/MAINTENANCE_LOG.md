@@ -19,6 +19,7 @@
 - **對照表以外的公司名靠模型記憶轉代號**（`extract_filters`）——庫內常問公司已列入 `COMPANY_NAMES`；新增公司時漏補，就會退回靠記憶，可能抽不到公司而被判離題，或抽錯代號。詳見 2026-10-30 章節（第三、四節）。
 - **生成端沒有專門的 prompt injection 防線**（`INJECTION_GUARD` 預設 off）——目前靠模型本身不照做、來源以官方為主、工具唯讀、免責聲明由程式追加。詳見 2026-10-30 章節（第一節）。
 - **HTTP API 的 job 存在記憶體、串流延遲不入存取 log**（`src/api/`）——job 重啟即消失、僅能單一 worker；存取 log 的 `elapsed_ms` 對 SSE 只計到回應開始送出。詳見 2026-11-02 章節。
+- **`opentelemetry-sdk<1.46` 上限**（`requirements.txt`）——1.46 移除 `LogExporter`，`traceloop-sdk` import 即失敗；待 `traceloop-sdk` 不再 import 它才能放寬。詳見 2026-12-10 章節。
 
 ## 後續方向
 
@@ -1055,4 +1056,26 @@ CI 的 `pip-audit` 因 `requirements.lock` 的 pypdf 6.21.3 有 3 個新公布�
 
 | 項目 | 改動說明 | commit |
 |---|---|---|
-| 評估紀錄 | 「已評估不採用」新增一列；本章 | — |
+| 評估紀錄 | 「已評估不採用」新增一列；本章 | `7cf03f9` |
+
+---
+
+## 2026-12-10　pip-audit 漏洞修正　`工程品質`
+
+CI 的 `pip-audit` 掃 `requirements.lock`，因四個套件有新公布的漏洞轉紅（機制見 2026-10-28 章節第四節）：filelock 4.2.4（30 筆 CVE）、lxml-html-clean 0.4.6、opentelemetry-api 1.45.1、soupsieve 3.0.4。以 `uv pip compile --upgrade-package` 重新產生兩個 lock，兩個 lock 的 pip-audit 皆為 0 筆。
+
+升版結果：filelock → 4.4.2、lxml-html-clean → 0.4.7、soupsieve → 4.1.4（跨大版本，只經 beautifulsoup4 使用）。opentelemetry 單升 api 解不出相依，核心套件（api、sdk、proto、`exporter-otlp-proto-*`）一起升到 1.45.3，contrib 套件 0.66b1 → 0.66b3。
+
+第一次解出 opentelemetry 1.46.1，但 1.46 移除了 `opentelemetry.sdk._logs.export.LogExporter`，`traceloop-sdk`（chainlit → literalai 帶入）import 即失敗，7 個測試檔收集失敗。因此 `requirements.txt` 加上 `opentelemetry-sdk<1.46` 並附註解。
+
+**取捨**：換來兩個 lock 無已知漏洞；代價是 opentelemetry 停在 1.45 系列，之後的修正拿不到。
+
+**已知限制**：放寬上限的條件是 `traceloop-sdk` 不再 import `LogExporter`。
+
+**驗證**：pytest 351 通過、4 失敗；失敗的 4 個在 `tests/test_market_filter.py`，原因是本機未啟動 Ollama，與升版無關。
+
+### 改動內容
+
+| 項目 | 改動說明 | commit |
+|---|---|---|
+| 漏洞修正 | 重新產生兩個 lock（filelock、lxml-html-clean、soupsieve、opentelemetry 系列升版）；`requirements.txt` 加 `opentelemetry-sdk<1.46` | — |
