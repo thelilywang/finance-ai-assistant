@@ -41,6 +41,7 @@ from . import config
 from .i18n import t
 from .logging_setup import log_duration
 from .market import get_adr_premium, get_market_snapshot, get_market_snapshots
+from .rerank import rerank
 from .tickers import (
     ADR_RATIO, COMPANY_NAMES, DUAL_LISTED_NAMES, OTC_ONLY_NAMES, TW_US_DUAL_LISTED, dual_listed_peer, is_tw_ticker,
     normalize_ticker, otc_adr_of,
@@ -698,9 +699,9 @@ def retrieve_context(question: str, company: str | None = None, doc_type: str | 
 
     parallel = bool(company) and config.RETRIEVE_PARALLEL
     if parallel:
-        docs = _retrieve_parallel(query_vec, company, doc_type, news_since_days, market)
+        docs = _retrieve_parallel(question, query_vec, company, doc_type, news_since_days, market)
     else:
-        docs = _retrieve_sequential(query_vec, company, doc_type, news_since_days, market)
+        docs = _retrieve_sequential(question, query_vec, company, doc_type, news_since_days, market)
 
     # pool 統計是決定 max_size 的依據：requests_waiting 持續大於 0 代表連線不夠用，
     # 三段並行各佔一條，連線不足時會等到 timeout 而不是變慢
@@ -710,6 +711,20 @@ def retrieve_context(question: str, company: str | None = None, doc_type: str | 
                  pool_waiting=stats.get("requests_waiting", 0),
                  pool_size=stats.get("pool_size", 0))
     return docs
+
+
+def _search_primary(question, query_vec, company, doc_type, news_since_days, market) -> list[dict]:
+    """主檢索。啟用 rerank 時，財報題多撈 RERANK_CANDIDATES 塊重排後取 TOP_K。
+
+    只重排財報：golden set 只涵蓋財報，沒有新聞的實測依據；且新聞換塊會換掉日期，
+    影響 agent 判斷要不要補抓。
+    """
+    kwargs = {"company": company, "doc_type": doc_type, "news_since_days": news_since_days,
+              "market": market}
+    if not (config.RERANK_URL and doc_type == "financial_report"):
+        return similarity_search(query_vec, **kwargs)
+    docs = similarity_search(query_vec, top_k=config.RERANK_CANDIDATES, **kwargs)
+    return rerank(question, docs, config.TOP_K)
 
 
 def _relax_doc_type(query_vec, company, news_since_days, market=None) -> list[dict]:
@@ -742,17 +757,14 @@ def _latest_report_docs(query_vec, company, doc_type) -> list[dict]:
     )
 
 
-def _retrieve_sequential(query_vec, company, doc_type, news_since_days, market=None) -> list[dict]:
+def _retrieve_sequential(question, query_vec, company, doc_type, news_since_days, market=None) -> list[dict]:
     """循序版本：無 company 時的唯一路徑，也是 RETRIEVE_PARALLEL=0 的回退路徑。
 
     market 只在沒有 company 時真正起作用——有 company 時市場已由代號鎖定。
     有 company 時不補其他公司的市場新聞：那段補充沒有相關性門檻（只取最新一天），
     實測會把別家公司的財測寫成本題公司的風險。
     """
-    docs = similarity_search(
-        query_vec, company=company, doc_type=doc_type, news_since_days=news_since_days,
-        market=market,
-    )
+    docs = _search_primary(question, query_vec, company, doc_type, news_since_days, market)
     if not docs and doc_type:
         docs = _relax_doc_type(query_vec, company, news_since_days, market)
     if not company:
@@ -771,15 +783,14 @@ def _retrieve_sequential(query_vec, company, doc_type, news_since_days, market=N
     return docs
 
 
-def _retrieve_parallel(query_vec, company, doc_type, news_since_days, market=None) -> list[dict]:
+def _retrieve_parallel(question, query_vec, company, doc_type, news_since_days, market=None) -> list[dict]:
     """同公司新聞與最新財報最後是否採用要看主檢索結果，但 SQL 本身不依賴它；先並行取
     候選、後過濾即可省掉等待。採用條件與順序和 _retrieve_sequential 完全相同。"""
     want_latest = _wants_latest_report(company, doc_type)
     executor = ThreadPoolExecutor(max_workers=3, thread_name_prefix="rag-retrieve")
     try:
         primary: Future = executor.submit(
-            similarity_search, query_vec, company=company, doc_type=doc_type,
-            news_since_days=news_since_days, market=market,
+            _search_primary, question, query_vec, company, doc_type, news_since_days, market,
         )
         latest_report: Future | None = executor.submit(
             _latest_report_docs, query_vec, company, doc_type,

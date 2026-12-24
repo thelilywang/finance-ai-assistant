@@ -60,6 +60,12 @@ EMBED_BATCH_SIZE = max(0, int(os.getenv("EMBED_BATCH_SIZE", "100")))
 
 # 檢索參數
 TOP_K = 5
+# 財報主檢索的 rerank（llama-server 的 POST /v1/rerank 完整端點）。空字串＝關閉（預設）。
+RERANK_URL = os.getenv("RERANK_URL", "")
+# 送進重排的向量候選數。golden set 26 題實測（向量前 5 命中 20 題）：10 塊命中 23 題、
+# 閒置延遲中位 1.4 秒；20 塊命中 24 題、2.8 秒，生成進行中會拉到 3.8～8.4 秒，故取 10。
+RERANK_CANDIDATES = max(TOP_K, int(os.getenv("RERANK_CANDIDATES", "10")))
+RERANK_TIMEOUT_SECONDS = max(1, int(os.getenv("RERANK_TIMEOUT_SECONDS", "8")))
 # 同一問題在 agent tool loop 中常重複檢索；embedding 不依賴資料庫內容，故可短暫快取。
 # 0 代表關閉快取，方便除錯或量測冷快取基準。
 EMBEDDING_CACHE_MAX_ENTRIES = max(0, int(os.getenv("EMBEDDING_CACHE_MAX_ENTRIES", "256")))

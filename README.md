@@ -48,6 +48,18 @@ python -m src.update news --company 2330 --limit 10
 chainlit run src/app.py -w    # http://localhost:8000, sign in with Google to start chatting
 ```
 
+### Optional: rerank
+
+Rerank the vector-search candidates for financial reports with a cross-encoder running on the host:
+
+```bash
+brew install llama.cpp
+# download the Q8 GGUF (636MB) from Hugging Face: gpustack/bge-reranker-v2-m3-GGUF
+llama-server -m <path to Q8 GGUF> --rerank --host 127.0.0.1 --port 8081 -c 8192 -b 2048 -ub 2048 -np 1
+```
+
+Set `RERANK_URL=http://host.docker.internal:8081/v1/rerank` in `.env`, then run `docker compose up -d --build`. It applies to financial reports only and falls back to vector ranking when the server isn't running.
+
 ### Installation
 
 See steps 1-4 of Quick Start above (Ollama models, database, Python env, Google OAuth).
@@ -177,6 +189,18 @@ python -m src.update news --company 2330 --limit 10
 # 6. 開始聊天(在步驟 3 的 venv 內執行——yfinance/plotly 裝在裡面)
 chainlit run src/app.py -w    # 開 http://localhost:8000,用 Google 帳號登入後即可開始聊天
 ```
+
+### 選用功能:rerank
+
+在主機上跑 cross-encoder,重排財報的向量檢索候選:
+
+```bash
+brew install llama.cpp
+# 從 Hugging Face 的 gpustack/bge-reranker-v2-m3-GGUF 下載 Q8 GGUF(636MB)
+llama-server -m <Q8 GGUF 路徑> --rerank --host 127.0.0.1 --port 8081 -c 8192 -b 2048 -ub 2048 -np 1
+```
+
+在 `.env` 設 `RERANK_URL=http://host.docker.internal:8081/v1/rerank`,再執行 `docker compose up -d --build`。只作用於財報,服務沒開時自動退回向量排序。
 
 ### 安裝
 
