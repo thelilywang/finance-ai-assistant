@@ -1,10 +1,13 @@
 """自檢 retrieve_context 的 query embedding 快取與平行預取，不碰真實 Ollama / DB。"""
+import datetime as dt
 import threading
 import time
+from unittest.mock import MagicMock
 
 import pytest
 
 import src.graph as graph
+from src import vectorstore
 
 
 class _Embeddings:
@@ -381,6 +384,7 @@ def quarter_db(monkeypatch, fake_embeddings):
 
     monkeypatch.setattr(graph, "list_sources", fake_list)
     monkeypatch.setattr(graph, "similarity_search", fake_search)
+    monkeypatch.setattr(graph, "statement_chunks", lambda sources: [])
     return calls
 
 
@@ -404,7 +408,8 @@ def test_named_quarter_missing_falls_back(quarter_db):
 
 
 @pytest.mark.parametrize("question, kwargs", [
-    ("AAPL 2026 Q2 EPS", {"company": "AAPL", "doc_type": "financial_report"}),
+    ("AAPL 2026 Q2 新聞", {"company": "AAPL", "doc_type": "news"}),
+    ("AAPL 2026 Q2 EPS", {"company": "AAPL", "market": "tw"}),
     ("2330 2026 Q2 新聞", {"company": "2330", "doc_type": "news"}),
     ("2330 2026 Q2 EPS", {"company": "2330", "market": "us"}),
     ("2026 Q2 EPS", {"company": None}),
@@ -451,3 +456,133 @@ def test_named_quarter_uses_expanded_terms_and_original_qid(quarter_db, monkeypa
         graph.retrieve_context("2330 2024 Q2 EPS", company="2330", doc_type="financial_report")
     qids = {r.fields["qid"] for r in caplog.records if "qid" in getattr(r, "fields", {})}
     assert qids == {graph._qid("2330 2024 Q2 EPS")}
+
+
+# --- 美股指名季度 ---
+def _us_row(source, year, quarter, end):
+    return {"source": source, "fiscal_year": year, "fiscal_quarter": quarter,
+            "period_end": dt.date.fromisoformat(end)}
+
+
+US_ROWS = [
+    _us_row("SEC-XBRL:NVDA:a3", 2027, 3, "2026-10-25"),
+    _us_row("EDGAR:NVDA:a3", 2027, 3, "2026-10-25"),
+    _us_row("EDGAR:NVDA:a2", 2027, 2, "2026-07-26"),
+    _us_row("EDGAR:NVDA:b2", 2026, 2, "2025-07-27"),
+    {"source": "EDGAR:NVDA:old", "fiscal_year": None, "fiscal_quarter": None, "period_end": None},
+]
+
+
+@pytest.fixture
+def us_db(monkeypatch, fake_embeddings):
+    calls = {"search": [], "statement": []}
+    xbrl = {"id": 20, "source": "SEC-XBRL:NVDA:a3", "doc_type": "financial_report"}
+    text = {"id": 21, "source": "EDGAR:NVDA:a3", "doc_type": "financial_report"}
+    table = {"id": 22, "source": "EDGAR:NVDA:a3", "doc_type": "financial_report"}
+
+    def fake_search(_vector, **kwargs):
+        calls["search"].append(kwargs)
+        if kwargs.get("doc_type") == "news":
+            return []
+        if kwargs.get("sources") == ["SEC-XBRL:NVDA:a3"]:
+            return [xbrl]
+        return [text, xbrl]
+
+    def fake_statement(sources):
+        calls["statement"].append(sources)
+        return [table, text]
+
+    monkeypatch.setattr(graph, "list_sources", lambda doc_type, company: US_ROWS)
+    monkeypatch.setattr(graph, "similarity_search", fake_search)
+    monkeypatch.setattr(graph, "statement_chunks", fake_statement)
+    return calls
+
+
+def test_us_named_quarter_fixed_seats_and_dedupe(us_db):
+    out = graph.retrieve_context("NVDA FY2027 Q3 營收", company="NVDA", market="us",
+                                 doc_type="financial_report")
+    assert [d["id"] for d in out] == [20, 22, 21]  # XBRL、損益表、排序結果，依 id 去重
+    assert us_db["statement"] == [["SEC-XBRL:NVDA:a3", "EDGAR:NVDA:a3"]]
+
+
+@pytest.mark.parametrize("question, sources, missing", [
+    ("NVDA 第二季", ["EDGAR:NVDA:a2"], []),
+    ("NVDA FY2026 Q3", [], [(2026, 3)]),
+    ("NVDA FY2027 Q2 和 FY2026 Q3", ["EDGAR:NVDA:a2"], [(2026, 3)]),
+])
+def test_us_resolve_quarters(us_db, question, sources, missing):
+    assert graph._resolve_quarters(question, "NVDA")[:2] == (sources, missing)
+
+
+@pytest.mark.parametrize("today, year", [("2026-12-26", 2027), ("2027-03-01", 2028)])
+def test_us_this_year_is_fiscal_year(us_db, monkeypatch, today, year):
+    # 最新一期 FY2027 Q3 期末 2026-10-25，估 FY2027 結束於 2027-01-25
+    class _Date(dt.date):
+        @classmethod
+        def today(cls):
+            return cls.fromisoformat(today)
+
+    monkeypatch.setattr(graph.dt, "date", _Date)
+    _, missing, _ = graph._resolve_quarters("NVDA 今年第一季", "NVDA")
+    assert missing == [(year, 1)]
+
+
+def test_quarter_note(us_db):
+    state = {"question": "NVDA FY2026 Q3 營收", "companies": ["NVDA"]}
+    assert graph._quarter_note(state, "zh") == (
+        "庫內沒有 NVDA FY2026 Q3 的財報，以下引自其他期間的資料。庫內有：FY2027 Q3（截至 2026-10-25）、"
+        "FY2027 Q2（截至 2026-07-26）、FY2026 Q2（截至 2025-07-27）。")
+    assert graph._quarter_note({**state, "market": "tw"}, "zh") == ""
+    assert graph._quarter_note({**state, "doc_type": "news"}, "zh") == ""
+    assert graph._quarter_note({**state, "question": "NVDA FY2027 Q3"}, "zh") == ""
+    assert graph._quarter_note({**state, "question": "NVDA 第一季"}, "en").startswith(
+        "No NVDA filing for Q1 is in the database")
+
+
+def test_quarter_note_tw_and_empty_db(monkeypatch):
+    monkeypatch.setattr(graph, "list_sources",
+                        lambda doc_type, company: [{"source": "TWSE-API:2330:115Q2"}])
+    state = {"question": "2024 Q2 EPS", "companies": ["2330"]}
+    assert graph._quarter_note(state, "zh") == (
+        "庫內沒有 2330 2024 Q2 的財報，以下引自其他期間的資料。庫內有：2026 Q2。")
+    monkeypatch.setattr(graph, "list_sources", lambda doc_type, company: [])
+    assert graph._quarter_note(state, "zh") == "庫內沒有 2330 2024 Q2 的財報，以下引自其他期間的資料。"
+
+
+@pytest.mark.parametrize("timed_out", [False, True])
+def test_generate_quarter_note_and_fiscal_header(us_db, monkeypatch, timed_out):
+    prompts = []
+
+    class _LLM:
+        def invoke(self, prompt):
+            prompts.append(prompt)
+            if timed_out:
+                raise graph.httpx.ReadTimeout("x")
+            return graph.AIMessage(content="答案")
+
+    monkeypatch.setattr(graph, "_llms", lambda model: {"llm": _LLM()})
+    monkeypatch.setattr(graph, "get_market_snapshots", lambda *a, **k: {})
+    doc = {"source": "EDGAR:NVDA:a3", "content": "c", "company": "NVDA",
+           "fiscal_year": 2027, "fiscal_quarter": 4, "period_end": "2026-10-25"}
+    out = graph.generate({"question": "NVDA FY2026 Q3 營收", "companies": ["NVDA"],
+                          "lang": "zh", "model": "", "retrieved": [doc]})
+    note = out["quarter_note"]
+    assert note.startswith("庫內沒有 NVDA FY2026 Q3")
+    assert out["answer"].startswith(note) and out["answer"].count(note) == 1
+    assert note in prompts[0]
+    assert "FY2027 Q4，期末日 2026-10-25" in prompts[0] and "全年度" in prompts[0]
+
+
+def test_statement_chunks_skips_edgar_covered_by_xbrl(monkeypatch):
+    queried = []
+    cursor = MagicMock()
+    cursor.__enter__.return_value = cursor
+    cursor.execute.side_effect = lambda sql, params: queried.append(params["sources"])
+    cursor.fetchall.return_value = []
+    conn = MagicMock()
+    conn.__enter__.return_value = conn
+    conn.cursor.return_value = cursor
+    monkeypatch.setattr(vectorstore, "get_connection", lambda: conn)
+    vectorstore.statement_chunks(
+        ["SEC-XBRL:NVDA:a3", "EDGAR:NVDA:a3", "EDGAR:NVDA:a2", "data/202602_2330_AI1.pdf"])
+    assert queried == [["data/202602_2330_AI1.pdf"], ["EDGAR:NVDA:a2"]]

@@ -31,6 +31,7 @@ import trafilatura
 from . import config
 from .ingest import ingest_file, ingest_text
 from .logging_setup import log_duration, setup_logging
+from .periods import fiscal_period
 from .tickers import is_tw_ticker
 
 log = logging.getLogger("update")
@@ -209,6 +210,20 @@ def _company_tickers() -> dict:
     return resp.json()
 
 
+def _dei_value(html: str, name: str) -> str | None:
+    """inline XBRL 封面欄位（dei:*）的文字；exhibit 沒有封面欄位，回 None。"""
+    m = re.search(rf'<ix:nonNumeric\b[^>]*\bname="dei:{name}"[^>]*(?<!/)>(.*?)</ix:nonNumeric>',
+                  html, re.S)
+    return re.sub(r"<[^>]+>", "", m[1]).strip() if m else None
+
+
+def _filing_period(submissions: dict, form: str, idx: int, fy, fp) -> dict:
+    """由 submissions JSON 與官方 fy/fp 組出財報期間。"""
+    report_dates = submissions["filings"]["recent"].get("reportDate")
+    return fiscal_period(form, report_dates[idx] if report_dates else None,
+                         submissions.get("fiscalYearEnd"), fy, fp)
+
+
 def fetch_edgar(ticker: str, form: str = "10-Q") -> FetchResult:
     """從 SEC EDGAR 抓一份財報，抽純文字後匯入。
 
@@ -244,7 +259,8 @@ def _fetch_edgar(ticker: str, form: str, headers: dict) -> FetchResult:
         f"https://data.sec.gov/submissions/CIK{cik:010d}.json", headers=headers, timeout=TIMEOUT
     )
     resp.raise_for_status()
-    recent = resp.json()["filings"]["recent"]
+    submissions = resp.json()
+    recent = submissions["filings"]["recent"]
     # ponytail: 外國發行人（如 ASML/TSM）不申報 10-Q/10-K，季報走 6-K、年報走 20-F；
     # 新上市公司退回 424B4/S-1 招股書。
     forms = (form, "10-K", "6-K", "20-F", "424B4", "S-1")
@@ -309,6 +325,9 @@ def _fetch_edgar(ticker: str, form: str, headers: dict) -> FetchResult:
         company=ticker.upper(),
         doc_type="financial_report",
         published_at=filing_date,
+        fiscal=_filing_period(submissions, form, idx,
+                              _dei_value(resp.text, "DocumentFiscalYearFocus"),
+                              _dei_value(resp.text, "DocumentFiscalPeriodFocus")),
     )
     if cover_only_reason:
         # 內容已入庫（有總比沒有好，且 source 相同、之後重抓會覆蓋），但不回報成功：
@@ -469,7 +488,8 @@ def _fetch_sec_financials(ticker: str, headers: dict) -> FetchResult:
         f"https://data.sec.gov/submissions/CIK{cik:010d}.json", headers=headers, timeout=TIMEOUT
     )
     resp.raise_for_status()
-    recent = resp.json()["filings"]["recent"]
+    submissions = resp.json()
+    recent = submissions["filings"]["recent"]
     # 與 fetch_edgar 用同一套表單優先序與期末判定，確保兩軌指向同一份申報
     forms = ("10-Q", "10-K", "6-K", "20-F", "424B4", "S-1")
     selected = _select_filing(recent, forms)
@@ -502,12 +522,17 @@ def _fetch_sec_financials(ticker: str, headers: dict) -> FetchResult:
             "accession": accession}})
         return FetchResult(False, msg)
 
+    official = next(
+        (row for taxonomy_facts in facts.values() for concept in taxonomy_facts.values()
+         for rows in concept.get("units", {}).values() for row in rows
+         if row.get("accn") == accession and row.get("fy") and row.get("fp")), {})
     ingest_text(
         text,
         source=f"SEC-XBRL:{ticker.upper()}:{accession}",
         company=ticker.upper(),
         doc_type="financial_report",
         published_at=filing_date,
+        fiscal=_filing_period(submissions, form, idx, official.get("fy"), official.get("fp")),
     )
     return FetchResult(True, f"已匯入 {ticker.upper()} {form} XBRL 財報數字（{filing_date}）")
 

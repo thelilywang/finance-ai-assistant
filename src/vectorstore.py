@@ -118,6 +118,10 @@ def insert_chunks(rows: list[dict]) -> None:
         # market 不同於上面三欄：它逐筆不同（由寫入端依來源決定），這裡只給預設值，
         # 讓沒帶這個 key 的呼叫端寫入 NULL＝「市場不明」而不是整批 KeyError。
         "market": None,
+        # 只有美股申報帶得出財報期間（見 periods.fiscal_period）
+        "fiscal_year": None,
+        "fiscal_quarter": None,
+        "period_end": None,
     }
     rows = [{**provenance, **row} for row in rows]
     with get_connection() as conn, conn.cursor() as cur:
@@ -125,14 +129,58 @@ def insert_chunks(rows: list[dict]) -> None:
             """
             INSERT INTO doc_chunks
                 (source, title, doc_type, company, published_at, chunk_index, content, embedding,
-                 chunk_unit, chunk_size, embed_model, market)
+                 chunk_unit, chunk_size, embed_model, market,
+                 fiscal_year, fiscal_quarter, period_end)
             VALUES
                 (%(source)s, %(title)s, %(doc_type)s, %(company)s, %(published_at)s,
                  %(chunk_index)s, %(content)s, %(embedding)s,
-                 %(chunk_unit)s, %(chunk_size)s, %(embed_model)s, %(market)s)
+                 %(chunk_unit)s, %(chunk_size)s, %(embed_model)s, %(market)s,
+                 %(fiscal_year)s, %(fiscal_quarter)s, %(period_end)s)
             """,
             rows,
         )
+
+
+_CHUNK_COLUMNS = ("id, source, title, doc_type, company, published_at, content, market,"
+                  " fiscal_year, fiscal_quarter, period_end")
+
+# 損益表辨識（Postgres ~*）：台股 PDF 找毛利列，EDGAR 找同時有營收、成本與多個金額的塊
+_TW_GROSS_ROW = r"(營業毛利|gross profit)[^\n]*\d{1,3}(,\d{3})+"
+_US_REVENUE = r"(revenue|net sales)"
+_US_COST = r"(cost of|gross (margin|profit)|noninterest expense|total costs)"
+_AMOUNT = r"\d{1,3}(,\d{3})+"
+
+
+def statement_chunks(sources: list[str]) -> list[dict]:
+    """這些來源的損益表塊（欄位同 similarity_search，無 similarity），給指名季度當固定席位。
+
+    密集數字的表格常排不過文字段落。EDGAR 只在同一份申報（accession）沒有 SEC-XBRL
+    來源時才取，且連前後一塊（欄名與 EPS 落在鄰塊）。
+    """
+    xbrl = {s.rsplit(":", 1)[-1] for s in sources if s.startswith("SEC-XBRL:")}
+    pdfs = [s for s in sources if s.endswith(".pdf")]
+    edgar = [s for s in sources if s.startswith("EDGAR:") and s.rsplit(":", 1)[-1] not in xbrl]
+    found: list[dict] = []
+    with get_connection() as conn, conn.cursor(row_factory=psycopg.rows.dict_row) as cur:
+        if pdfs:
+            cur.execute(
+                f"SELECT DISTINCT ON (source) {_CHUNK_COLUMNS} FROM doc_chunks"  # noqa: S608  欄名為常數
+                " WHERE source = ANY(%(sources)s) AND content ~* %(row)s"
+                " ORDER BY source, chunk_index",
+                {"sources": pdfs, "row": _TW_GROSS_ROW})
+            found += cur.fetchall()
+        if edgar:
+            cur.execute(
+                "WITH hit AS (SELECT source, min(chunk_index) AS first FROM doc_chunks"  # noqa: S608  欄名為常數
+                " WHERE source = ANY(%(sources)s) AND content ~* %(revenue)s AND content ~* %(cost)s"
+                " AND (SELECT count(*) FROM regexp_matches(content, %(amount)s, 'g')) >= 6"
+                " GROUP BY source)"
+                f" SELECT {_CHUNK_COLUMNS} FROM doc_chunks JOIN hit USING (source)"
+                " WHERE chunk_index BETWEEN first - 1 AND first + 1"
+                " ORDER BY source, chunk_index",
+                {"sources": edgar, "revenue": _US_REVENUE, "cost": _US_COST, "amount": _AMOUNT})
+            found += cur.fetchall()
+    return found
 
 
 def similarity_search(
@@ -200,7 +248,7 @@ def similarity_search(
     where_clause = f"WHERE {' AND '.join(filters)}" if filters else ""
 
     sql = f"""
-        SELECT id, source, title, doc_type, company, published_at, content, market,
+        SELECT {_CHUNK_COLUMNS},
                1 - (embedding <=> %(embedding)s::vector) AS similarity
         FROM doc_chunks
         {where_clause}
@@ -229,7 +277,10 @@ def list_sources(doc_type: str | None = None, company: str | None = None) -> lis
                count(*) AS chunks,
                min(chunk_unit) AS chunk_unit,
                min(chunk_size) AS chunk_size,
-               min(embed_model) AS embed_model
+               min(embed_model) AS embed_model,
+               min(fiscal_year) AS fiscal_year,
+               min(fiscal_quarter) AS fiscal_quarter,
+               min(period_end) AS period_end
         FROM doc_chunks
         WHERE (%s::text IS NULL OR doc_type = %s)
           AND (%s::text IS NULL OR company = %s)

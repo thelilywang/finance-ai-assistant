@@ -13,25 +13,67 @@ from decimal import Decimal
 _QUARTER_NUM = {"一": 1, "二": 2, "三": 3, "四": 4,
                 "first": 1, "second": 2, "third": 3, "fourth": 4}
 _RELATIVE_YEAR = {"今年": 0, "去年": -1, "前年": -2, "this year": 0, "last year": -1}
-# 年度可在季別前（2026 Q2、115 年第 2 季）或後（Q2 2026）；沒有年度時 Q 前面不可黏英數字（2Q26）
+# 年度可在季別前（2026 Q2、115 年第 2 季、FY27 Q2）或後（Q2 2026、Q2 FY27）；
+# 沒有年度時 Q 前面不可黏英數字（2Q26）。兩位數年度只認緊接在 FY 後的
 _NAMED_QUARTER = re.compile(
-    r"(?:(?<!\d)(?P<year>20\d\d|1\d\d|今年|去年|前年)\s*(?:年度?)?\s*的?\s*|(?<![A-Za-z\d]))"
+    r"(?:(?:(?<![A-Za-z])FY\s?(?P<fy>(?:20)?\d\d)(?!\d)"
+    r"|(?:(?<![A-Za-z])fiscal(?:\s+year)?\s+)?(?<!\d)(?P<year>20\d\d|1\d\d|今年|去年|前年)"
+    r"\s*(?:(?:財政?|會計)?年度?)?)\s*的?\s*|(?<![A-Za-z\d]))"
     r"(?:Q(?P<q>[1-4])(?!\d)|第\s*(?P<zh>[1-4一二三四])\s*季"
     r"|(?P<en>first|second|third|fourth)[\s-]+quarter)"
-    r"(?:\s*(?:of\s+)?(?P<year_after>20\d\d(?!\d)|this year|last year))?", re.I)
+    r"(?:\s*(?:of\s+)?(?:FY\s?(?P<fy_after>(?:20)?\d\d)(?!\d)"
+    r"|(?:fiscal(?:\s+year)?\s+)?(?P<year_after>20\d\d(?!\d)|this year|last year)))?", re.I)
 
 
-def named_quarters(question: str, company: str) -> list[tuple[int | None, int]]:
-    """問句指名的（西元年, 季），沒寫年度為 None；「前三季」「近兩季」「最新一季」不算指名。"""
+def fiscal_period(form: str, report_date: str | None, fiscal_year_end: str | None,
+                  fy=None, fp=None) -> dict:
+    """美股申報的財報期間（公司自己的會計年度）；推不出來回 {}。
+
+    fy/fp 是 SEC 官方值（XBRL），有就直接用；沒有才由期末日與會計年度結束日（"MMDD"）推算。
+    """
+    if form not in ("10-Q", "10-K", "6-K", "20-F"):
+        return {}
+    try:
+        end = dt.date.fromisoformat(report_date or "")
+    except ValueError:
+        return {}
+    quarter = {"Q1": 1, "Q2": 2, "Q3": 3, "Q4": 4, "FY": 4}.get(str(fp or "").upper())
+    if str(fy or "").isdigit() and quarter:
+        year = int(fy)
+    else:
+        try:
+            month, day = int(fiscal_year_end[:2]), int(fiscal_year_end[2:])
+            # 找期末日所屬年度的結束日；-20 天是 52/53 週制的容許值（年度可能跨到次月初）
+            for year in (end.year - 1, end.year, end.year + 1):
+                gap = (dt.date(year, month, min(day, 28)) - end).days
+                if gap >= -20:
+                    break
+        except (TypeError, ValueError):
+            return {}
+        quarter = 4 - round(gap / 91.3)
+        if not 1 <= quarter <= 4:
+            return {}
+    return {"fiscal_year": year, "fiscal_quarter": quarter, "period_end": end}
+
+
+def named_quarters(question: str, company: str,
+                   this_year: int | None = None) -> list[tuple[int | None, int]]:
+    """問句指名的（年, 季），沒寫年度為 None；「前三季」「近兩季」「最新一季」不算指名。
+
+    this_year 是「今年／去年」的基準（美股傳當前會計年度），預設日曆年。
+    """
     found: list[tuple[int | None, int]] = []
     year = None  # 「2026 Q1 和 Q3」後者沿用前一個年度
     for m in _NAMED_QUARTER.finditer(question):
         number = (m["q"] or m["zh"] or m["en"]).lower()
+        fy = m["fy"] or m["fy_after"]
         text = (m["year"] or m["year_after"] or "").lower()
         if text == company:  # 代號 2027、2049 長得像年份
             text = ""
-        if text in _RELATIVE_YEAR:
-            year = dt.date.today().year + _RELATIVE_YEAR[text]
+        if fy:
+            year = int(fy) % 100 + 2000
+        elif text in _RELATIVE_YEAR:
+            year = (this_year or dt.date.today().year) + _RELATIVE_YEAR[text]
         elif text:
             year = int(text) + (1911 if len(text) == 3 else 0)  # 3 碼是民國年
         found.append((year, _QUARTER_NUM.get(number) or int(number)))

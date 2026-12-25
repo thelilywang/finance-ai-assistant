@@ -53,6 +53,7 @@ from .tw_amounts import annotate, is_tw_pdf, quarter_pair, single_quarter_note
 from .usd_amounts import annotate_usd
 from .vectorstore import (
     income_statement_texts, list_sources, mixed_unit_sources, pool, similarity_search,
+    statement_chunks,
 )
 
 
@@ -71,6 +72,7 @@ class GraphState(TypedDict):
     market: str | None  # 使用者明講的市場（tw/us/both），沒講則 None
     generate_timed_out: bool  # generate 呼叫逾時；app 串流已有半截內容時據此補逾時說明
     generate_truncated: bool  # generate 撞 num_predict 上限（done_reason=length）；app 據此補截斷說明
+    quarter_note: str  # 指名季度庫內沒有的說明；已含在 answer，app 串流端另補
     filters_degraded: bool  # extract_filters 降級（LLM 輸出失敗）；撿不回公司時由 ask_company 反問
     ask_market: bool  # 雙掛牌但沒指明市場，需先反問使用者
     market_confirmed: bool  # 使用者已透過反問按鈕明確指定市場，不得再被重抽或問句校正覆蓋
@@ -717,30 +719,84 @@ def _expand_tw_terms(question: str) -> str:
                   count=1, flags=re.I)
 
 
-def _named_quarter_docs(question: str, company: str | None, doc_type: str | None,
-                        market: str | None, qid: str) -> list[dict]:
-    """問句指名季度時只在該季的財報來源裡檢索；不適用或庫內沒有該季回 []（走原流程）。"""
-    # ponytail: 只支援台股，美股來源名稱沒有期間且會計年度各異，要支援需入庫時寫入財季欄位
-    if not company or not is_tw_ticker(company) or doc_type == "news" or market == "us":
-        return []
-    named = named_quarters(question, company)
-    if not named:
-        return []
+def _market_conflicts(company: str, market: str | None) -> bool:
+    return market in ("tw", "us") and (market == "tw") != is_tw_ticker(company)
 
+
+def _resolve_quarters(question: str, company: str) -> tuple[list[str], list, dict]:
+    """問句指名季度 -> (命中的來源, 庫內沒有的 (年, 季), 庫內有的 {(年, 季): 期末日})。
+
+    沒指名季度時三者皆空且不查庫。台股季別看來源名稱，美股看入庫時寫的會計年度欄位。
+    """
+    if not named_quarters(question, company):
+        return [], [], {}
     by_quarter: dict[tuple[int, int], list[str]] = {}
+    available: dict[tuple[int, int], dt.date | None] = {}
     for row in list_sources("financial_report", company):
-        if key := source_quarter(row["source"]):
+        key = source_quarter(row["source"])
+        if not key and row.get("fiscal_year") and row.get("fiscal_quarter"):
+            key = (row["fiscal_year"], row["fiscal_quarter"])
+        if key:
             by_quarter.setdefault(key, []).append(row["source"])
+            available[key] = available.get(key) or row.get("period_end")
+
+    this_year = None  # 美股的「今年」是今天所在的會計年度
+    dated = [(end, key) for key, end in available.items() if end]
+    if not is_tw_ticker(company) and dated:
+        end, (year, quarter) = max(dated)
+        # ponytail: 每季以 92 天估本會計年度的結束日，年度交界前後幾天可能差一年
+        this_year = year + (dt.date.today() > end + dt.timedelta(days=(4 - quarter) * 92))
+
     sources: list[str] = []
-    for year, quarter in named:
+    missing = []
+    for year, quarter in named_quarters(question, company, this_year):
         keys = [k for k in by_quarter if k[1] == quarter and year in (None, k[0])]
         if keys:
             sources += by_quarter[max(keys)]  # 沒寫年度取庫內最新的該季
-    sources = list(dict.fromkeys(sources))
-    if not sources:
+        else:
+            missing.append((year, quarter))
+    return list(dict.fromkeys(sources)), missing, available
+
+
+def _quarter_note(state: GraphState, lang: str) -> str:
+    """指名的季度庫內沒有時，由程式寫死的說明（不交給模型判斷）；沒有缺漏回空字串。"""
+    if state.get("doc_type") == "news":
+        return ""
+    notes = []
+    for company in dict.fromkeys(_side_by_side(state)):
+        if _market_conflicts(company, state.get("market")):
+            continue
+        _, missing, available = _resolve_quarters(state["question"], company)
+        if not missing:
+            continue
+        prefix = "" if is_tw_ticker(company) else "FY"
+        sep = t(lang, "list_sep")
+        asked = sep.join(f"{prefix}{y} Q{q}" if y else t(lang, "quarter_no_year", q=q)
+                         for y, q in missing)
+        note = t(lang, "quarter_missing", company=company, quarters=asked)
+        if available:
+            items = []
+            for (y, q), end in sorted(available.items(), reverse=True):
+                item = f"{prefix}{y} Q{q}"
+                if prefix and end:
+                    item += t(lang, "quarter_end", end=end)
+                items.append(item)
+            note += t(lang, "quarter_available", items=sep.join(items))
+        notes.append(note)
+    return "\n".join(notes)
+
+
+def _named_quarter_docs(question: str, company: str | None, doc_type: str | None,
+                        market: str | None, qid: str) -> list[dict]:
+    """問句指名季度時只在該季的財報來源裡檢索；不適用或庫內沒有該季回 []（走原流程）。"""
+    if not company or doc_type == "news" or _market_conflicts(company, market):
+        return []
+    sources, missing, _ = _resolve_quarters(question, company)
+    if missing:
         log.info("named_quarter_not_found", extra={"fields": {
-            "node": "retrieve", "qid": qid, "company": company, "quarters": named,
+            "node": "retrieve", "qid": qid, "company": company, "quarters": missing,
         }})
+    if not sources:
         return []
 
     query = strip_quarters(question, company)
@@ -751,13 +807,12 @@ def _named_quarter_docs(question: str, company: str | None, doc_type: str | None
         sources=sources, **kwargs,
     )
     docs = rerank(query, docs, config.TOP_K)
-    # 結構化損益表是密集數字，常排不過 PDF 段落，故給固定席位
-    api_sources = [s for s in sources if s.startswith("TWSE-API:")]
-    if not api_sources:
-        return docs
-    api_docs = similarity_search(vec, top_k=2 * len(api_sources), sources=api_sources, **kwargs)
-    api_ids = {d["id"] for d in api_docs}
-    return api_docs + [d for d in docs if d["id"] not in api_ids]
+    # 結構化數字與損益表是密集數字，常排不過文字段落，故給固定席位
+    api_sources = [s for s in sources if s.startswith(("TWSE-API:", "SEC-XBRL:"))]
+    fixed = similarity_search(
+        vec, top_k=2 * len(api_sources), sources=api_sources, **kwargs) if api_sources else []
+    fixed += statement_chunks(sources)
+    return list({d["id"]: d for d in fixed + docs}.values())
 
 
 def retrieve_context(question: str, company: str | None = None, doc_type: str | None = None,
@@ -1596,6 +1651,12 @@ def generate(state: GraphState) -> GraphState:
         # 英文金額另標中文單位（見 usd_amounts）；不併入 annotated，以免下面誤判為台股換算
         contents = "\n".join(annotate_usd(c, src, lang) for c in annotated)
         header = f"[{src_label}{idx}] {src}（{date}）"
+        year, quarter = docs[0].get("fiscal_year"), docs[0].get("fiscal_quarter")
+        if year and quarter:
+            header += "\n" + t(lang, "fiscal_note", year=year, quarter=quarter,
+                               end=docs[0].get("period_end") or "?")
+            if quarter == 4:
+                header += t(lang, "fiscal_full_year_note")
         if src in mixed:
             header += "\n" + t(lang, "tw_amount_mixed_note")
         # 只有毛利率附註、沒換算金額時，不能附「未標單位的金額為仟元」的說明
@@ -1715,6 +1776,10 @@ def generate(state: GraphState) -> GraphState:
         + (guard if config.CROSS_MARKET_GUARD == "common" else ""),
     ])
 
+    quarter_note = _quarter_note(state, lang)
+    note_block = (f"\n{quarter_note}\n{t(lang, 'quarter_missing_rule')}\n" if quarter_note else "")
+    note_prefix = f"{quarter_note}\n\n" if quarter_note else ""
+
     injection_rule = f"- {t(lang, 'injection_rule')}\n" if config.INJECTION_GUARD == "on" else ""
     prompt = f"""你是專業的財經分析助理。請根據下方參考資料回答使用者問題。
 規則：
@@ -1736,7 +1801,7 @@ def generate(state: GraphState) -> GraphState:
 
 參考資料：
 {context}
-{market_block}{dual_block}{history_block}
+{market_block}{dual_block}{note_block}{history_block}
 使用者問題：{state['question']}
 """
     try:
@@ -1750,8 +1815,8 @@ def generate(state: GraphState) -> GraphState:
         qid = _qid(state["question"])
         log.warning("generate LLM 呼叫逾時", extra={"fields": {
             "node": "generate", "qid": qid, "timeout_s": config.OLLAMA_TIMEOUT_SECONDS}})
-        return {**state, "answer": append_disclaimer(t(lang, "generate_timeout"), lang),
-                "allowed_fields": fields, "generate_timed_out": True}
+        return {**state, "answer": note_prefix + append_disclaimer(t(lang, "generate_timeout"), lang),
+                "allowed_fields": fields, "generate_timed_out": True, "quarter_note": quarter_note}
     # 免責聲明是固定常數，由程式追加而非要模型複誦：實測 40 筆真實回答只有 11 筆
     # 命中，且寬鬆比對（只找「非投資建議」等關鍵詞）僅多撈到 1 筆——不是模型改寫，
     # 是整段「固定追加」區塊沒生出來時跟著一起掉。文案解不了格式契約（同一個坑
@@ -1787,7 +1852,8 @@ def generate(state: GraphState) -> GraphState:
             "node": "generate", "qid": _qid(state["question"]),
             "violations": violations, "allowed_fields": fields,
             "companies": len(state.get("companies") or [])}})
-    return {**state, "answer": answer, "allowed_fields": fields, "generate_truncated": truncated}
+    return {**state, "answer": note_prefix + answer, "allowed_fields": fields,
+            "generate_truncated": truncated, "quarter_note": quarter_note}
 
 
 def no_result(state: GraphState) -> GraphState:

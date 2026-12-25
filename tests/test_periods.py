@@ -2,7 +2,9 @@ import datetime as dt
 
 import pytest
 
-from src.periods import fix_periods, named_quarters, source_quarter, strip_quarters
+from src.periods import (
+    fiscal_period, fix_periods, named_quarters, source_quarter, strip_quarters,
+)
 
 SOURCE = ("In the second quarter of fiscal 2027, AI orders totaled $60.9 billion, bringing "
           "trailing-12-month bookings to $131.7 billion, while backlog reached $95 billion.")
@@ -88,3 +90,66 @@ def test_source_quarter(source, expected):
 ])
 def test_strip_quarters(question, expected):
     assert strip_quarters(question, "2330") == expected
+
+
+@pytest.mark.parametrize("report_date, year_end, expected", [
+    ("2026-10-25", "0131", (2027, 3)),
+    ("2026-04-26", "0131", (2027, 1)),
+    ("2026-03-28", "0925", (2026, 2)),
+    ("2026-06-27", "0925", (2026, 3)),
+    ("2026-07-31", "0129", (2027, 2)),
+    ("2026-06-30", "0331", (2027, 1)),
+    ("2026-09-30", "0630", (2027, 1)),
+    ("2026-03-31", "0630", (2026, 3)),
+    ("2026-06-28", "1231", (2026, 2)),
+    ("2027-01-31", "0131", (2027, 4)),  # 52/53 週制：期末日超過名目結束日
+    ("2027-01-03", "1231", (2026, 4)),  # 同上，跨到次年
+])
+def test_fiscal_period_computed(report_date, year_end, expected):
+    assert fiscal_period("10-Q", report_date, year_end) == {
+        "fiscal_year": expected[0], "fiscal_quarter": expected[1],
+        "period_end": dt.date.fromisoformat(report_date)}
+
+
+def test_fiscal_period_official_values_win():
+    out = fiscal_period("10-K", "2026-06-30", None, fy="2025", fp="FY")
+    assert (out["fiscal_year"], out["fiscal_quarter"]) == (2025, 4)
+    out = fiscal_period("10-Q", "2026-06-30", "1231", fy=2027, fp="Q1")
+    assert (out["fiscal_year"], out["fiscal_quarter"]) == (2027, 1)
+
+
+@pytest.mark.parametrize("form, report_date, year_end", [
+    ("424B4", "2026-06-30", "1231"), ("10-Q", "", "1231"), ("10-Q", None, "1231"),
+    ("10-Q", "2026-06-30", None), ("10-Q", "2026-06-30", "xx"),
+])
+def test_fiscal_period_unknown(form, report_date, year_end):
+    assert fiscal_period(form, report_date, year_end) == {}
+
+
+@pytest.mark.parametrize("question, expected", [
+    ("NVDA FY2027 Q3", [(2027, 3)]),
+    ("NVDA FY27 Q3", [(2027, 3)]),
+    ("NVDA Q3 FY2027", [(2027, 3)]),
+    ("NVDA Q3 FY27", [(2027, 3)]),
+    ("NVDA 2027 財年第三季", [(2027, 3)]),
+    ("NVDA 2027 會計年度第 3 季", [(2027, 3)]),
+    ("NVDA fiscal 2027 third quarter", [(2027, 3)]),
+    ("NVDA third quarter of fiscal 2027", [(2027, 3)]),
+    ("NVDA third quarter of fiscal year 2027", [(2027, 3)]),
+    ("NVDA 27 Q3", [(None, 3)]),  # 兩位數年度只認 FY 後的
+])
+def test_named_fiscal_quarters(question, expected):
+    assert named_quarters(question, "NVDA") == expected
+
+
+def test_named_quarters_relative_to_given_year():
+    assert named_quarters("今年第二季", "NVDA", this_year=2027) == [(2027, 2)]
+    assert named_quarters("Q2 last year", "NVDA", this_year=2027) == [(2026, 2)]
+
+
+@pytest.mark.parametrize("question", [
+    "FY27 Q3 營收", "Q3 FY2027 營收", "2027 財年第三季 營收", "fiscal 2027 third quarter 營收",
+    "third quarter of fiscal year 2027 營收",
+])
+def test_strip_fiscal_quarters(question):
+    assert strip_quarters(question, "NVDA") == "營收"

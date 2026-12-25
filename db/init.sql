@@ -26,7 +26,12 @@ CREATE TABLE IF NOT EXISTS doc_chunks (
     -- 每個呼叫點。寫入端本來就知道自己在寫哪個市場（SEC=us、TWSE/MOPS=tw、
     -- 市場新聞看 MARKET_SOURCES 的 key），記一次即可。
     -- 市場新聞的 company 為 NULL，市場只能由來源標明，這一欄是它唯一的市場資訊。
-    market VARCHAR(2)
+    market VARCHAR(2),
+    -- 財報期間，只有美股申報寫入，年度為公司自己的會計年度；10-K/20-F 記為第 4 季、
+    -- 數字為全年。NULL = 不適用或不明。
+    fiscal_year SMALLINT,
+    fiscal_quarter SMALLINT,
+    period_end DATE
 );
 
 -- 既有資料庫升級用：init.sql 只在新庫初始化時跑，已存在的庫要靠這幾行補欄位。
@@ -35,6 +40,9 @@ ALTER TABLE doc_chunks ADD COLUMN IF NOT EXISTS chunk_unit VARCHAR(10);
 ALTER TABLE doc_chunks ADD COLUMN IF NOT EXISTS chunk_size INT;
 ALTER TABLE doc_chunks ADD COLUMN IF NOT EXISTS embed_model VARCHAR(100);
 ALTER TABLE doc_chunks ADD COLUMN IF NOT EXISTS market VARCHAR(2);
+ALTER TABLE doc_chunks ADD COLUMN IF NOT EXISTS fiscal_year SMALLINT;
+ALTER TABLE doc_chunks ADD COLUMN IF NOT EXISTS fiscal_quarter SMALLINT;
+ALTER TABLE doc_chunks ADD COLUMN IF NOT EXISTS period_end DATE;
 
 -- 向量相似度索引（HNSW：增量寫入不需重建分群，適合本專案隨用隨抓的寫入模式）
 CREATE INDEX IF NOT EXISTS doc_chunks_embedding_idx
