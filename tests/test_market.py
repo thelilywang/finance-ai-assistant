@@ -173,6 +173,11 @@ def test_format_consensus_currency_and_yi_conversion():
     assert "14,555.5 億" in rev and "TWD" in rev and "USD" not in rev
     assert "USD per share" in eps
 
+    # 英文直接給 billion：拿到「億」模型會寫成 billion，大 10 倍
+    en = format_consensus(t, {"currency": "USD", "financialCurrency": "TWD"}, "en")
+    assert "(TWD, in billion = 1e9)" in en and "1,455.55 billion / 1,423.00 billion / 1,482.70 billion" in en
+    assert "億" not in en
+
 
 def test_format_consensus_no_info_omits_currency_and_tolerates_none():
     t = _FakeTicker()  # Revenue Low/High 缺 -> n/a

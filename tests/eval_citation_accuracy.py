@@ -32,6 +32,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from src import config
 from src.graph import build_graph, unique_sources
 from src.i18n import detect_question_lang, t
+from src.tw_amounts import annotate, quarter_pair, single_quarter_note
+from src.vectorstore import income_statement_texts, mixed_unit_sources
 
 GOLDEN = Path(__file__).parent / "eval_data" / "retrieval_golden.json"
 # 台積電雙掛牌，裸問會被 resolve_market 反問、走不到 generate；問句補上市場（不改 golden set 本身）
@@ -122,10 +124,14 @@ async def run_one(app, item: dict) -> dict:
     final = await app.ainvoke(state)
     retrieved = final.get("retrieved") or []
     ordered = unique_sources(retrieved)
+    mixed = mixed_unit_sources(ordered)
+    raw = income_statement_texts([p for s in ordered for p in quarter_pair(s)])
     return {
         "id": item["id"], "question": question, "lang": lang, "answer": final.get("answer", ""),
         "source_ids": ordered,
-        "sources": ["\n".join(d["content"] for d in retrieved if d["source"] == s) for s in ordered],
+        # 比對模型實際讀到的文字：台股申報金額在 prompt 裡已換算（見 tw_amounts）
+        "sources": ["\n".join(annotate(d["content"], s, lang, s in mixed) for d in retrieved if d["source"] == s)
+                    + "\n" + single_quarter_note(raw, s, lang) for s in ordered],
         "elapsed_s": round(time.monotonic() - started, 1),
     }
 

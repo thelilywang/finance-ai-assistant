@@ -48,7 +48,8 @@ from .tickers import (
     normalize_ticker, otc_adr_of,
 )
 from .tracing import node_span
-from .vectorstore import pool, similarity_search
+from .tw_amounts import annotate, is_tw_pdf, quarter_pair, single_quarter_note
+from .vectorstore import income_statement_texts, mixed_unit_sources, pool, similarity_search
 
 
 class GraphState(TypedDict):
@@ -1508,11 +1509,22 @@ def generate(state: GraphState) -> GraphState:
     src_label = t(lang, "citation_label")  # 引用標記跟隨回答語言（[來源1] / [Source 1]）
     ordered = unique_sources(state["retrieved"])
     context_blocks = []
+    # 單季要用兩季累計相減；直接讀庫，不靠檢索剛好兩季都撈到
+    pairs = [p for s in ordered for p in quarter_pair(s)]
+    raw = income_statement_texts(pairs) if pairs else {}
+    tw_pdfs = [s for s in ordered if is_tw_pdf(s)]
+    mixed = mixed_unit_sources(tw_pdfs) if tw_pdfs else set()
     for idx, src in enumerate(ordered, start=1):
         docs = [d for d in state["retrieved"] if d["source"] == src]
         date = docs[0].get("published_at") or "日期未知"
-        contents = "\n".join(d["content"] for d in docs)
+        # 台股申報的仟元金額先換算好再給模型（見 tw_amounts）
+        annotated = [annotate(d["content"], src, lang, src in mixed) for d in docs]
+        contents = "\n".join(annotated)
         header = f"[{src_label}{idx}] {src}（{date}）"
+        if src in mixed:
+            header += "\n" + t(lang, "tw_amount_mixed_note")
+        elif annotated != [d["content"] for d in docs]:
+            header += "\n" + t(lang, "tw_amount_note")
         # 已入庫的 ADR 申報表格欄名已遺失，只能在 prompt 端補提醒（單一共用處，不動 ingest）
         parts = src.split(":")
         if parts[0] == "EDGAR" and len(parts) > 1 and parts[1] in ADR_RATIO:
@@ -1521,6 +1533,8 @@ def generate(state: GraphState) -> GraphState:
         if parts[0] == "TWSE-API" and len(parts) > 2 and parts[2][-2:] in ("Q2", "Q3", "Q4"):
             q = int(parts[2][-1])
             header += "\n" + t(lang, "tw_cumulative_note", year=parts[2][:-2], month=q * 3, q=q)
+            if quarter := single_quarter_note(raw, src, lang):
+                header += "\n" + quarter
         # ponytail: 分隔字串是靜態的，攻擊者可在內文偽造結束標記；升級路徑是每次請求用隨機 nonce 標記
         if config.INJECTION_GUARD == "on":
             contents = f"{t(lang, 'src_start')}\n{contents}\n{t(lang, 'src_end')}"
@@ -1555,12 +1569,12 @@ def generate(state: GraphState) -> GraphState:
         if adr_split:
             tw_codes, us_codes = adr_split
             with ThreadPoolExecutor(max_workers=2, thread_name_prefix="market_adr") as executor:
-                snapshots_future = executor.submit(get_market_snapshots, quote_codes)
+                snapshots_future = executor.submit(get_market_snapshots, quote_codes, lang)
                 premium_future = executor.submit(get_adr_premium, tw_codes[0], us_codes[0])
                 snapshots = snapshots_future.result()
                 premium_text = premium_future.result()
         else:
-            snapshots = get_market_snapshots(quote_codes)
+            snapshots = get_market_snapshots(quote_codes, lang)
         # node 標 market 而非 generate：這是 generate 節點內的行情抓取，不是生成呼叫，
         # 兩者混在同一個 node 值會讓耗時彙總把 3-7 秒的抓取算進生成中位數。
         log_duration(log, "market_snapshots", market_started, node="market",
@@ -1705,7 +1719,7 @@ def no_result(state: GraphState) -> GraphState:
     else:
         answer = t(lang, "no_result_plain")
     if company:
-        snapshot = get_market_snapshot(company)
+        snapshot = get_market_snapshot(company, lang)
         if snapshot:
             answer += "\n\n" + t(lang, "no_result_market", snapshot=snapshot)
     return {**state, "answer": answer}

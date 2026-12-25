@@ -46,12 +46,15 @@ def format_snapshot(info: dict) -> str:
     return "\n".join(lines)
 
 
-def _yi(v) -> str:
-    """換成「億」(1e8)、一位小數＋千分位；13 位數原樣給模型會被讀小 10 倍。"""
-    return "n/a" if v is None else f"{v / 1e8:,.1f} 億"
+def _amount(v, lang: str) -> str:
+    """換成「億」(1e8；en：billion, 1e9)＋千分位；13 位數原樣給模型會被讀小 10 倍，
+    英文回答拿到「億」則會直接寫成 billion、大 10 倍。"""
+    if v is None:
+        return "n/a"
+    return f"{v / 1e9:,.2f} billion" if lang == "en" else f"{v / 1e8:,.1f} 億"
 
 
-def format_consensus(ticker, info: dict | None = None) -> str:
+def format_consensus(ticker, info: dict | None = None, lang: str = "zh") -> str:
     """組分析師共識區塊（下次財報日、當季共識、近 4 季 beat/miss），各段獨立容錯。
 
     幣別：EPS 用 info["currency"]（ADR 為 USD），營收用 financialCurrency（TSM 為 TWD）；
@@ -74,9 +77,10 @@ def format_consensus(ticker, info: dict | None = None) -> str:
                          f"{eps[0]} / {eps[1]} / {eps[2]}")
         rev = tuple(cal.get(f"Revenue {k}") for k in ("Average", "Low", "High"))
         if rev[0] is not None:
-            tag = f" ({rev_cur}, in 億 = 1e8)" if rev_cur else " (in 億 = 1e8)"
+            unit = "in billion = 1e9" if lang == "en" else "in 億 = 1e8"
+            tag = f" ({rev_cur}, {unit})" if rev_cur else f" ({unit})"
             lines.append(f"next-quarter revenue estimate, not yet reported{tag} (avg/low/high): "
-                         f"{_yi(rev[0])} / {_yi(rev[1])} / {_yi(rev[2])}")
+                         f"{_amount(rev[0], lang)} / {_amount(rev[1], lang)} / {_amount(rev[2], lang)}")
     except Exception as e:  # noqa: BLE001
         log.warning("calendar 取得失敗", extra={"fields": {
             "symbol": getattr(ticker, "ticker", None), "field": "calendar",
@@ -114,7 +118,7 @@ def to_symbol(company: str) -> str:
     return f"{company}.TW" if is_tw_ticker(company) else company.upper()
 
 
-def get_market_snapshot(company: str) -> str | None:
+def get_market_snapshot(company: str, lang: str = "zh") -> str | None:
     try:
         import yfinance  # 延遲 import，缺套件時 module import 不受影響
 
@@ -122,7 +126,7 @@ def get_market_snapshot(company: str) -> str | None:
         ticker = yfinance.Ticker(to_symbol(company))
         info = ticker.get_info()
         text = format_snapshot(info)
-        consensus = format_consensus(ticker, info)
+        consensus = format_consensus(ticker, info, lang)
         if consensus:
             text = f"{text}\n{consensus}" if text else consensus
         return text or None
@@ -132,7 +136,7 @@ def get_market_snapshot(company: str) -> str | None:
         return None
 
 
-def get_market_snapshots(companies: list[str]) -> dict[str, str]:
+def get_market_snapshots(companies: list[str], lang: str = "zh") -> dict[str, str]:
     """多標的並行取行情，只回成功的家數（失敗的 key 不存在）。
 
     形狀對齊 graph.py 的 _retrieve_parallel：抓 N 家的總耗時約等於最慢一家。
@@ -145,7 +149,7 @@ def get_market_snapshots(companies: list[str]) -> dict[str, str]:
 
     with ThreadPoolExecutor(max_workers=min(len(companies), 3),
                             thread_name_prefix="market") as executor:
-        texts = executor.map(get_market_snapshot, companies)
+        texts = executor.map(lambda c: get_market_snapshot(c, lang), companies)
         return {c: text for c, text in zip(companies, texts, strict=True) if text}  # map 對每個輸入各產一筆
 
 

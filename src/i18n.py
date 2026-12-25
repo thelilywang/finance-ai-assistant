@@ -51,6 +51,15 @@ STRINGS = {
             "（1 ADR = {ratio} 股普通股）；表格切段可能遺失欄名，同列多個數字可能分屬單季與"
             "年初至今累計，無法確認期間的數字不得引用）"
         ),
+        # 台股申報金額單位是仟元，有換算過才附（見 tw_amounts）
+        "tw_amount_note": (
+            "（標「億元」者已由仟元換算為新台幣億元，直接引用；其餘未標單位的金額為新台幣仟元。"
+            "引用成長率要標明幣別，以美元計的成長率不得套用在新台幣金額上）"
+        ),
+        "tw_amount_mixed_note": (
+            "（標「億元」者已換算為新台幣億元，直接引用；本份財報混用仟元與百萬元，其餘金額單位不明，"
+            "不得引用，也不得自行換算。引用成長率要標明幣別，以美元計的成長率不得套用在新台幣金額上）"
+        ),
         # TWSE 綜合損益表是年初至當季累計，累計 EPS 容易被誤讀成單季 EPS
         "tw_cumulative_note": (
             "（綜合損益表數字為 {year} 年 1～{month} 月累計、不是第 {q} 季單季；資產負債表為季底時點數）"
@@ -232,6 +241,16 @@ STRINGS = {
             "share, not per ADR (1 ADR = {ratio} common shares); table chunks may have lost column headers, "
             "so numbers in one row may mix single-quarter and year-to-date cumulative values; do not cite "
             "any number whose period cannot be confirmed)"
+        ),
+        "tw_amount_note": (
+            '(amounts marked "million" are already converted from NT$ thousands into NT$ million, cite them '
+            "as is; other amounts without a unit are in NT$ thousands. State the currency of any growth rate; "
+            "never apply a USD-based growth rate to an NT$ amount)"
+        ),
+        "tw_amount_mixed_note": (
+            '(amounts marked "million" are already converted into NT$ million, cite them as is; this filing mixes '
+            "NT$ thousands and NT$ millions, so other amounts have an unknown unit: do not cite or convert them. "
+            "State the currency of any growth rate; never apply a USD-based growth rate to an NT$ amount)"
         ),
         "tw_cumulative_note": (
             "(income statement figures are cumulative for 1-{month} of ROC year {year}, not the single "
