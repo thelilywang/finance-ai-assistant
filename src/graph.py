@@ -29,6 +29,7 @@ from functools import lru_cache
 from typing import Annotated, Literal, TypedDict
 
 import httpx
+import ollama
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, ToolMessage
 from langchain_mcp_adapters.client import MultiServerMCPClient
 from langchain_ollama import ChatOllama, OllamaEmbeddings
@@ -41,12 +42,14 @@ from . import config
 from .i18n import t
 from .logging_setup import log_duration
 from .market import get_adr_premium, get_market_snapshot, get_market_snapshots
+from .rerank import rerank
 from .tickers import (
     ADR_RATIO, COMPANY_NAMES, DUAL_LISTED_NAMES, OTC_ONLY_NAMES, TW_US_DUAL_LISTED, dual_listed_peer, is_tw_ticker,
     normalize_ticker, otc_adr_of,
 )
 from .tracing import node_span
-from .vectorstore import pool, similarity_search
+from .tw_amounts import annotate, is_tw_pdf, quarter_pair, single_quarter_note
+from .vectorstore import income_statement_texts, mixed_unit_sources, pool, similarity_search
 
 
 class GraphState(TypedDict):
@@ -88,7 +91,8 @@ def _model_of(state: GraphState) -> str:
 
 # 逾時設定見 config.OLLAMA_TIMEOUT_SECONDS；ChatOllama 的 client_kwargs 會原樣傳給 httpx
 def _client_kwargs() -> dict:
-    return {"timeout": config.OLLAMA_TIMEOUT_SECONDS}
+    # connect 另設 10 秒：模型主機換 IP 或關機時要馬上知道，不能等滿讀取逾時
+    return {"timeout": httpx.Timeout(config.OLLAMA_TIMEOUT_SECONDS, connect=10)}
 
 
 # 只重試連線被拒（Ollama 尚未就緒）——此時一個 token 都還沒送出，重試沒有副作用。
@@ -97,6 +101,16 @@ def _client_kwargs() -> dict:
 # 結構化輸出解析失敗在 temperature 0 下是確定性的，重試只會得到同一個結果
 # （extract_filters 本來就會對任何例外降級成不過濾）。
 _RETRYABLE = (httpx.ConnectError,)
+
+
+def failure_key(e: Exception) -> str:
+    """把回答流程的例外對應到 i18n 訊息。key 錯與連不上都不是「稍後再試」能解的，要分開講。"""
+    if isinstance(e, ollama.ResponseError) and e.status_code == 401:
+        return "model_auth_failed"
+    # ollama 的非串流呼叫會把 httpx.ConnectError 換成內建 ConnectionError
+    if isinstance(e, (httpx.ConnectError, httpx.ConnectTimeout, ConnectionError)):
+        return "model_unreachable"
+    return "answer_failed"
 
 
 @lru_cache(maxsize=8)
@@ -312,6 +326,8 @@ def rewrite_question(state: GraphState) -> GraphState:
     started = time.monotonic()
     try:
         resp = _llms(_model_of(state))["llm"].invoke(prompt)
+    except httpx.ConnectTimeout:  # 連不上主機，後面的節點也會失敗，不必再等一輪
+        raise
     except httpx.TimeoutException:
         # 改寫只是補強：逾時就沿用原問句繼續，不為它卡住整題（不重試，見 _RETRYABLE）
         log.warning("rewrite_question LLM 呼叫逾時，沿用原問句", extra={"fields": {
@@ -488,6 +504,9 @@ def extract_filters(state: GraphState) -> GraphState:
         if parsed is None:
             raise ValueError("structured output 無解析結果")
     except Exception as e:  # noqa: BLE001  結構化輸出解析失敗（模型偏離格式）時降級
+        # key 錯／連不上不是格式問題：降級會誤報成「沒能辨識出哪家公司」，直接拋給 failure_key
+        if failure_key(e) != "answer_failed":
+            raise
         log_duration(log, "extract_filters 結構化輸出失敗", started, node="extract_filters",
                      model=model, qid=qid, ok=False, error=str(e), **usage)
         # ponytail: 降級只撿確定性的兩種：雙掛牌名稱/代號、問句明寫且 DB 有的代號；撿不回
@@ -698,9 +717,9 @@ def retrieve_context(question: str, company: str | None = None, doc_type: str | 
 
     parallel = bool(company) and config.RETRIEVE_PARALLEL
     if parallel:
-        docs = _retrieve_parallel(query_vec, company, doc_type, news_since_days, market)
+        docs = _retrieve_parallel(question, query_vec, company, doc_type, news_since_days, market)
     else:
-        docs = _retrieve_sequential(query_vec, company, doc_type, news_since_days, market)
+        docs = _retrieve_sequential(question, query_vec, company, doc_type, news_since_days, market)
 
     # pool 統計是決定 max_size 的依據：requests_waiting 持續大於 0 代表連線不夠用，
     # 三段並行各佔一條，連線不足時會等到 timeout 而不是變慢
@@ -710,6 +729,20 @@ def retrieve_context(question: str, company: str | None = None, doc_type: str | 
                  pool_waiting=stats.get("requests_waiting", 0),
                  pool_size=stats.get("pool_size", 0))
     return docs
+
+
+def _search_primary(question, query_vec, company, doc_type, news_since_days, market) -> list[dict]:
+    """主檢索。啟用 rerank 時，財報題多撈 RERANK_CANDIDATES 塊重排後取 TOP_K。
+
+    只重排財報：golden set 只涵蓋財報，沒有新聞的實測依據；且新聞換塊會換掉日期，
+    影響 agent 判斷要不要補抓。
+    """
+    kwargs = {"company": company, "doc_type": doc_type, "news_since_days": news_since_days,
+              "market": market}
+    if not (config.RERANK_URL and doc_type == "financial_report"):
+        return similarity_search(query_vec, **kwargs)
+    docs = similarity_search(query_vec, top_k=config.RERANK_CANDIDATES, **kwargs)
+    return rerank(question, docs, config.TOP_K)
 
 
 def _relax_doc_type(query_vec, company, news_since_days, market=None) -> list[dict]:
@@ -742,17 +775,14 @@ def _latest_report_docs(query_vec, company, doc_type) -> list[dict]:
     )
 
 
-def _retrieve_sequential(query_vec, company, doc_type, news_since_days, market=None) -> list[dict]:
+def _retrieve_sequential(question, query_vec, company, doc_type, news_since_days, market=None) -> list[dict]:
     """循序版本：無 company 時的唯一路徑，也是 RETRIEVE_PARALLEL=0 的回退路徑。
 
     market 只在沒有 company 時真正起作用——有 company 時市場已由代號鎖定。
     有 company 時不補其他公司的市場新聞：那段補充沒有相關性門檻（只取最新一天），
     實測會把別家公司的財測寫成本題公司的風險。
     """
-    docs = similarity_search(
-        query_vec, company=company, doc_type=doc_type, news_since_days=news_since_days,
-        market=market,
-    )
+    docs = _search_primary(question, query_vec, company, doc_type, news_since_days, market)
     if not docs and doc_type:
         docs = _relax_doc_type(query_vec, company, news_since_days, market)
     if not company:
@@ -771,15 +801,14 @@ def _retrieve_sequential(query_vec, company, doc_type, news_since_days, market=N
     return docs
 
 
-def _retrieve_parallel(query_vec, company, doc_type, news_since_days, market=None) -> list[dict]:
+def _retrieve_parallel(question, query_vec, company, doc_type, news_since_days, market=None) -> list[dict]:
     """同公司新聞與最新財報最後是否採用要看主檢索結果，但 SQL 本身不依賴它；先並行取
     候選、後過濾即可省掉等待。採用條件與順序和 _retrieve_sequential 完全相同。"""
     want_latest = _wants_latest_report(company, doc_type)
     executor = ThreadPoolExecutor(max_workers=3, thread_name_prefix="rag-retrieve")
     try:
         primary: Future = executor.submit(
-            similarity_search, query_vec, company=company, doc_type=doc_type,
-            news_since_days=news_since_days, market=market,
+            _search_primary, question, query_vec, company, doc_type, news_since_days, market,
         )
         latest_report: Future | None = executor.submit(
             _latest_report_docs, query_vec, company, doc_type,
@@ -978,6 +1007,8 @@ async def agent(state: GraphState) -> GraphState:
         resp = await _llms(_model_of(state))["tool"].bind_tools(tools).ainvoke(
             _trim_for_llm(messages)
         )
+    except httpx.ConnectTimeout:  # 連不上主機，不是生成太慢：交給 failure_key 提示
+        raise
     except httpx.TimeoutException:
         # 停滯逾時（失控生成由 num_predict 擋）：不重試，回一則沒有 tool_calls 的空訊息，
         # agent_route 會走到 assemble，用已檢索到的資料作答（沒資料就 no_result）
@@ -1232,6 +1263,8 @@ def allowed_fields(state: GraphState, has_market: bool | None = None) -> list[st
 
 
 _FIELD_LINE_RE = re.compile(r"^- \*\*(.+?)\*\*[：:]", re.MULTILINE)
+# 行情區塊不參與來源編號，模型以區塊名稱標示行情數字的出處是合理標示，不算違規
+_MARKET_LABELS = {"即時市場數據", "real-time market data"}
 
 
 def append_disclaimer(answer: str, lang: str) -> str:
@@ -1285,7 +1318,7 @@ def check_answer_format(answer: str, fields: list[str], ordered_count: int, lang
 
     # (c)(d) 引用標記：先分離「合法標記」與「其他中括號」，markdown 連結
     # 的 [text](url) 排除在外（後面緊接 "("）。
-    # prompt 寫半形 []，但模型在中文語境實測輸出全形【】（含 [即時市場數據]），
+    # prompt 寫半形 []，但模型在中文語境實測輸出全形【】（含【即時市場數據】），
     # 所以兩種都要認——只認半形等於對真實輸出全盲。
     label = t(lang, "citation_label").strip()
     citation_re = re.compile(rf"[\[【]{re.escape(label)}\s*(\d+)[\]】]")
@@ -1310,6 +1343,7 @@ def check_answer_format(answer: str, fields: list[str], ordered_count: int, lang
         # 欄名被當行內標籤用（prompt 要求「明確標示為推論」，模型就寫【推論】）
         # 是遵守指示，不是自創引用標記；不排除掉的話假警報會淹掉真正要數的東西。
         and m.group(1).strip() not in expected_names
+        and m.group(1).strip().lower() not in _MARKET_LABELS
     })
     if unknown:
         violations.append({"rule": "unknown_citation_marker", "detail": unknown})
@@ -1478,11 +1512,22 @@ def generate(state: GraphState) -> GraphState:
     src_label = t(lang, "citation_label")  # 引用標記跟隨回答語言（[來源1] / [Source 1]）
     ordered = unique_sources(state["retrieved"])
     context_blocks = []
+    # 單季要用兩季累計相減；直接讀庫，不靠檢索剛好兩季都撈到
+    pairs = [p for s in ordered for p in quarter_pair(s)]
+    raw = income_statement_texts(pairs) if pairs else {}
+    tw_pdfs = [s for s in ordered if is_tw_pdf(s)]
+    mixed = mixed_unit_sources(tw_pdfs) if tw_pdfs else set()
     for idx, src in enumerate(ordered, start=1):
         docs = [d for d in state["retrieved"] if d["source"] == src]
         date = docs[0].get("published_at") or "日期未知"
-        contents = "\n".join(d["content"] for d in docs)
+        # 台股申報的仟元金額先換算好再給模型（見 tw_amounts）
+        annotated = [annotate(d["content"], src, lang, src in mixed) for d in docs]
+        contents = "\n".join(annotated)
         header = f"[{src_label}{idx}] {src}（{date}）"
+        if src in mixed:
+            header += "\n" + t(lang, "tw_amount_mixed_note")
+        elif annotated != [d["content"] for d in docs]:
+            header += "\n" + t(lang, "tw_amount_note")
         # 已入庫的 ADR 申報表格欄名已遺失，只能在 prompt 端補提醒（單一共用處，不動 ingest）
         parts = src.split(":")
         if parts[0] == "EDGAR" and len(parts) > 1 and parts[1] in ADR_RATIO:
@@ -1491,6 +1536,8 @@ def generate(state: GraphState) -> GraphState:
         if parts[0] == "TWSE-API" and len(parts) > 2 and parts[2][-2:] in ("Q2", "Q3", "Q4"):
             q = int(parts[2][-1])
             header += "\n" + t(lang, "tw_cumulative_note", year=parts[2][:-2], month=q * 3, q=q)
+            if quarter := single_quarter_note(raw, src, lang):
+                header += "\n" + quarter
         # ponytail: 分隔字串是靜態的，攻擊者可在內文偽造結束標記；升級路徑是每次請求用隨機 nonce 標記
         if config.INJECTION_GUARD == "on":
             contents = f"{t(lang, 'src_start')}\n{contents}\n{t(lang, 'src_end')}"
@@ -1525,12 +1572,12 @@ def generate(state: GraphState) -> GraphState:
         if adr_split:
             tw_codes, us_codes = adr_split
             with ThreadPoolExecutor(max_workers=2, thread_name_prefix="market_adr") as executor:
-                snapshots_future = executor.submit(get_market_snapshots, quote_codes)
+                snapshots_future = executor.submit(get_market_snapshots, quote_codes, lang)
                 premium_future = executor.submit(get_adr_premium, tw_codes[0], us_codes[0])
                 snapshots = snapshots_future.result()
                 premium_text = premium_future.result()
         else:
-            snapshots = get_market_snapshots(quote_codes)
+            snapshots = get_market_snapshots(quote_codes, lang)
         # node 標 market 而非 generate：這是 generate 節點內的行情抓取，不是生成呼叫，
         # 兩者混在同一個 node 值會讓耗時彙總把 3-7 秒的抓取算進生成中位數。
         log_duration(log, "market_snapshots", market_started, node="market",
@@ -1621,6 +1668,8 @@ def generate(state: GraphState) -> GraphState:
 """
     try:
         resp = _llms(_model_of(state))["llm"].invoke(prompt)
+    except httpx.ConnectTimeout:  # 連不上主機，不是生成太慢：交給 failure_key 提示
+        raise
     except httpx.TimeoutException:
         # 不重試、不跑格式檢查（沒有模型輸出可檢）。app.py 串流已吐出的 token 不會被這則
         # answer 取代；逾時前一個 token 都沒送出（如 prefill 停滯）時才直接顯示它，
@@ -1673,7 +1722,7 @@ def no_result(state: GraphState) -> GraphState:
     else:
         answer = t(lang, "no_result_plain")
     if company:
-        snapshot = get_market_snapshot(company)
+        snapshot = get_market_snapshot(company, lang)
         if snapshot:
             answer += "\n\n" + t(lang, "no_result_market", snapshot=snapshot)
     return {**state, "answer": answer}

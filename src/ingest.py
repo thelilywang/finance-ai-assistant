@@ -12,6 +12,7 @@ import functools
 import logging
 import time
 
+import httpx
 from langchain_ollama import OllamaEmbeddings
 from langchain_text_splitters import RecursiveCharacterTextSplitter
 from pypdf import PdfReader
@@ -150,7 +151,7 @@ def ingest_text(
     delete_ms = round((time.monotonic() - delete_started) * 1000)
 
     embeddings = OllamaEmbeddings(model=config.EMBEDDING_MODEL, base_url=config.OLLAMA_BASE_URL,
-                                  client_kwargs={"timeout": config.OLLAMA_TIMEOUT_SECONDS})
+                                  client_kwargs={"timeout": httpx.Timeout(config.OLLAMA_TIMEOUT_SECONDS, connect=10)})
     chunks = chunk_text(text)
     log.info("開始 embedding", extra={"fields": {
         "source": source, "company": company, "chunks": len(chunks)}})

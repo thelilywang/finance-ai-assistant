@@ -20,6 +20,8 @@ class _Embeddings:
 def _no_pool_stats(monkeypatch):
     # 不連 DB，pool 統計只是 log 欄位，給個空的即可
     monkeypatch.setattr(graph.pool, "get_stats", lambda: {})
+    # 本機 .env 可能開了 rerank，這裡一律關掉
+    monkeypatch.setattr(graph.config, "RERANK_URL", "")
     yield
     graph._clear_embedding_cache()
 

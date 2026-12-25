@@ -35,7 +35,8 @@ def test_llms_carry_timeout():
     graph._llms.cache_clear()
     try:
         llms = graph._llms("m")
-        assert llms["tool"].client_kwargs["timeout"] == config.OLLAMA_TIMEOUT_SECONDS
+        assert llms["tool"].client_kwargs["timeout"] == httpx.Timeout(
+            config.OLLAMA_TIMEOUT_SECONDS, connect=10)
     finally:
         graph._llms.cache_clear()
 

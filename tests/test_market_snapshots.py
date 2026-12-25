@@ -3,10 +3,11 @@ from src import market
 
 
 def test_market_snapshots_semantics(monkeypatch):
-    calls = []
+    calls, langs = [], set()
 
-    def fake(company):
+    def fake(company, lang):
         calls.append(company)
+        langs.add(lang)
         return None if company.startswith("BAD") else f"snapshot of {company}"
 
     monkeypatch.setattr(market, "get_market_snapshot", fake)
@@ -24,6 +25,11 @@ def test_market_snapshots_semantics(monkeypatch):
 
     # 全失敗 -> 空 dict
     assert market.get_market_snapshots(["BAD1", "BAD2"]) == {}
+
+    # 語言要一路傳到單家快照（英文營收單位靠它）
+    langs.clear()
+    market.get_market_snapshots(["2330"], "en")
+    assert langs == {"en"}
 
     # 空 list -> 空 dict，且完全不呼叫底層（不起 executor）
     calls.clear()

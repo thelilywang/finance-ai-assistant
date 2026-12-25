@@ -205,7 +205,7 @@ def _drive_generate(monkeypatch, arm: str, compare_rule: str = "on") -> str:
     monkeypatch.setattr(_cfg, "ADR_COMPARE_RULE", compare_rule)
     monkeypatch.setattr(_g, "_llms", lambda model: {"llm": stub})
     monkeypatch.setattr(_g, "get_market_snapshots",
-                         lambda codes: dict.fromkeys(codes, "currentPrice: 1\ncurrency: USD"))
+                         lambda codes, lang: dict.fromkeys(codes, "currentPrice: 1\ncurrency: USD"))
     monkeypatch.setattr(_g, "get_adr_premium", lambda tw, us: "ADR premium stub text")
 
     state = {
@@ -287,7 +287,7 @@ def test_edgar_adr_note_only_for_adr_issuers(monkeypatch):
     stub = _StubLLM()
     monkeypatch.setattr(_cfg, "ADR_PREMIUM", "off")
     monkeypatch.setattr(_g, "_llms", lambda model: {"llm": stub})
-    monkeypatch.setattr(_g, "get_market_snapshots", lambda codes: {})
+    monkeypatch.setattr(_g, "get_market_snapshots", lambda codes, lang: {})
     docs = [
         {"source": "EDGAR:TSM:0001046179-26-000541", "content": "Basic EPS (in dollars) $ 27.25",
          "published_at": "2026-07-16"},
@@ -312,7 +312,8 @@ def test_tw_cumulative_note_only_for_q2_plus(monkeypatch):
     stub = _StubLLM()
     monkeypatch.setattr(_cfg, "ADR_PREMIUM", "off")
     monkeypatch.setattr(_g, "_llms", lambda model: {"llm": stub})
-    monkeypatch.setattr(_g, "get_market_snapshots", lambda codes: {})
+    monkeypatch.setattr(_g, "get_market_snapshots", lambda codes, lang: {})
+    monkeypatch.setattr(_g, "income_statement_texts", lambda sources: {})  # CI 沒有 DB
     docs = [
         {"source": "TWSE-API:2330:115Q2", "content": "EPS 49.33", "published_at": "2026-08-01"},
         {"source": "TWSE-API:2330:115Q1", "content": "EPS 22", "published_at": "2026-05-01"},

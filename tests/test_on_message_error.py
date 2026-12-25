@@ -5,10 +5,14 @@
 """
 import asyncio
 from types import SimpleNamespace
+from unittest.mock import MagicMock
 
 import httpx
+import ollama
+import pytest
 
-from src import app
+from src import app, graph
+from src.graph import failure_key
 from src.i18n import t
 
 
@@ -65,7 +69,7 @@ def test_stream_failure_sends_notice_without_history(monkeypatch):
 
     session, sent, closed = _setup(monkeypatch, stream)
     _run()
-    assert [m.content for m in sent] == [t("zh", "answer_failed")]
+    assert [m.content for m in sent] == [t("zh", "model_unreachable")]
     assert session.data["history"] == []
     assert closed == [True]
 
@@ -78,5 +82,26 @@ def test_stream_failure_keeps_partial_content(monkeypatch):
 
     session, sent, closed = _setup(monkeypatch, stream)
     _run()
-    assert sent[0].content == "部分內容\n\n" + t("zh", "answer_failed")
+    assert sent[0].content == "部分內容\n\n" + t("zh", "model_unreachable")
     assert session.data["history"] == []
+
+
+@pytest.mark.parametrize("exc,key", [
+    (ollama.ResponseError("no", 401), "model_auth_failed"),
+    (ollama.ResponseError("missing", 404), "answer_failed"),
+    (httpx.ConnectTimeout("t"), "model_unreachable"),
+    (ConnectionError("refused"), "model_unreachable"),
+    (httpx.ReadTimeout("t"), "answer_failed"),
+])
+def test_failure_key(exc, key):
+    assert failure_key(exc) == key
+
+
+@pytest.mark.parametrize("exc", [ollama.ResponseError("unauthorized", 401), httpx.ConnectTimeout("t")])
+def test_extract_filters_does_not_hide_host_failure(monkeypatch, exc):
+    """抽取節點的降級不能吞掉 key 錯／連不上，否則使用者只看到「沒能辨識出哪家公司」。"""
+    llm = MagicMock()
+    llm.invoke.side_effect = exc
+    monkeypatch.setattr(graph, "_llms", lambda model: {"filters": llm})
+    with pytest.raises(type(exc)):
+        graph.extract_filters({"question": "台股 2330 財報的每股盈餘多少？"})

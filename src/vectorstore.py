@@ -57,6 +57,25 @@ def source_exists(source: str) -> bool:
         return cur.fetchone() is not None
 
 
+def mixed_unit_sources(sources: list[str]) -> set[str]:
+    """這些來源中，內文出現過「百萬元」的（同一份申報混用仟元與百萬元，見 tw_amounts）。"""
+    with get_connection() as conn:
+        cur = conn.execute(
+            "SELECT DISTINCT source FROM doc_chunks WHERE source = ANY(%s) AND content ~ '百\\s*萬\\s*元'",
+            (sources,))
+        return {row[0] for row in cur.fetchall()}
+
+
+def income_statement_texts(sources: list[str]) -> dict[str, str]:
+    """這些 TWSE-API 來源的完整內文（{來源: 內文}）；算單季數字用，不受檢索有沒有撈到影響。"""
+    with get_connection() as conn:
+        cur = conn.execute(
+            "SELECT source, string_agg(content, E'\\n' ORDER BY chunk_index) FROM doc_chunks"
+            " WHERE source = ANY(%s) GROUP BY source",
+            (sources,))
+        return dict(cur.fetchall())
+
+
 def delete_news_older_than(days: int) -> int:
     """刪除超過 days 天的新聞 chunk，回傳刪除筆數。
 
