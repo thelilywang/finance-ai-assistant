@@ -23,4 +23,11 @@ jobs:
       # 掃 lock 檔而非 CI 當下裝到的版本（不重新 resolve）。新 CVE 公布時 CI 會轉紅：
       # 用 uv pip compile ... --upgrade-package <套件> 重產 requirements.lock，再依 requirements-dev.txt
       # 檔頭指令重產 requirements-dev.lock（兩份版本要一致），最後重建 image
-      - run: pip-audit --disable-pip --require-hashes -r requirements.lock
+      # orjson 3.13.0（目前最新版）的 4 筆漏洞尚無修正版（2026-12-25），暫時忽略；
+      # 新版釋出後升級 orjson 並刪掉這些 --ignore-vuln
+      - run: >-
+          pip-audit --disable-pip --require-hashes -r requirements.lock
+          --ignore-vuln PYSEC-2026-4403
+          --ignore-vuln PYSEC-2026-4404
+          --ignore-vuln PYSEC-2026-4405
+          --ignore-vuln PYSEC-2026-4406
