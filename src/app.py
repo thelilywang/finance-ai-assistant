@@ -312,7 +312,8 @@ async def _stream_answer(state: dict, msg: cl.Message, tracker: _StepTracker) ->
                 continue
             if tracker.step is not None:  # 第一個 generate token 到，關掉還開著的 step
                 await tracker.close()
-            await msg.stream_token(chunk.content)
+            # 前端把成對的 ~ 當刪除線，「8.40~10.03…562~613」中間會被劃掉，改用全形
+            await msg.stream_token(chunk.content.replace("~", "～"))
         elif mode == "updates":
             node = next(iter(payload))
             if node == "extract_filters":

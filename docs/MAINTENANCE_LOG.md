@@ -1200,6 +1200,8 @@ golden set 26 題，同一 image 以開關對照：
 
 本節取代 2026-09-19、09-21 章節「保留並持續觀測此標籤」的決定，之後 log 不再統計此標籤的出現頻率。
 
+數字區間的 `~` 成對出現時（如「8.40~10.03 美元…562.5 億~613.2 億」），Chainlit 前端會把中間當成刪除線。`src/app.py` 串流時改輸出全形 `～`；同一段文字在 Chainlit 前端對照，舊寫法出現刪除線、新寫法正常。
+
 **已知限制**：英文回答仍可能出現中文標籤，尚未處理。
 
 ### 五、美股訂單金額的期間配錯
@@ -1254,3 +1256,4 @@ orjson 由 langsmith、langgraph-sdk 帶入，有 PYSEC-2026-4403～4406 共 4 �
 | 引用標記檢查 | `src/graph.py` 的 `check_answer_format` 接受行情區塊名稱；`tests/test_answer_format.py` | #17 |
 | 相依套件漏洞 | `requirements.txt`、兩個 lock、`.github/workflows/ci.yml` | ea1c94e |
 | 訂單期間更正 | 新增 `src/periods.py`；`src/graph.py` 的 `generate` 與 `src/app.py` 套用；新增 `tests/test_periods.py` | — |
+| 數字區間刪除線 | `src/app.py` 的 `_stream_answer`；新增 `tests/test_stream_tilde.py` | — |
