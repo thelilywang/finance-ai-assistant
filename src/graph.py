@@ -1263,6 +1263,8 @@ def allowed_fields(state: GraphState, has_market: bool | None = None) -> list[st
 
 
 _FIELD_LINE_RE = re.compile(r"^- \*\*(.+?)\*\*[：:]", re.MULTILINE)
+# 行情區塊不參與來源編號，模型以區塊名稱標示行情數字的出處是合理標示，不算違規
+_MARKET_LABELS = {"即時市場數據", "real-time market data"}
 
 
 def append_disclaimer(answer: str, lang: str) -> str:
@@ -1316,7 +1318,7 @@ def check_answer_format(answer: str, fields: list[str], ordered_count: int, lang
 
     # (c)(d) 引用標記：先分離「合法標記」與「其他中括號」，markdown 連結
     # 的 [text](url) 排除在外（後面緊接 "("）。
-    # prompt 寫半形 []，但模型在中文語境實測輸出全形【】（含 [即時市場數據]），
+    # prompt 寫半形 []，但模型在中文語境實測輸出全形【】（含【即時市場數據】），
     # 所以兩種都要認——只認半形等於對真實輸出全盲。
     label = t(lang, "citation_label").strip()
     citation_re = re.compile(rf"[\[【]{re.escape(label)}\s*(\d+)[\]】]")
@@ -1341,6 +1343,7 @@ def check_answer_format(answer: str, fields: list[str], ordered_count: int, lang
         # 欄名被當行內標籤用（prompt 要求「明確標示為推論」，模型就寫【推論】）
         # 是遵守指示，不是自創引用標記；不排除掉的話假警報會淹掉真正要數的東西。
         and m.group(1).strip() not in expected_names
+        and m.group(1).strip().lower() not in _MARKET_LABELS
     })
     if unknown:
         violations.append({"rule": "unknown_citation_marker", "detail": unknown})

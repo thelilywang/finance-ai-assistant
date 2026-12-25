@@ -74,12 +74,25 @@ def test_citation_out_of_range():
 
 
 def test_unknown_citation_marker():
-    # [即時市場數據] -> unknown_citation_marker（待辦「[即時市場數據] 被當成引用標記」迴歸）
-    unknown_marker = GOOD_ZH.replace("需求強", "需求強 [即時市場數據]")
+    # 自創標記 -> unknown_citation_marker
+    unknown_marker = GOOD_ZH.replace("需求強", "需求強 [市場傳聞]")
     violations = check_answer_format(unknown_marker, FIELDS, 3, "zh")
     assert "unknown_citation_marker" in _rule_names(violations)
     detail = next(v["detail"] for v in violations if v["rule"] == "unknown_citation_marker")
-    assert "即時市場數據" in detail
+    assert "市場傳聞" in detail
+
+
+def test_market_data_label_not_misreported():
+    # 行情區塊沒有來源編號，以區塊名稱標示行情數字出處不算違規
+    for good, claim, lang, marker in (
+        (GOOD_ZH, "需求強", "zh", "[即時市場數據]"),
+        (GOOD_ZH, "需求強", "zh", "【即時市場數據】"),
+        (GOOD_EN, "[Source 1]", "en", "[Real-time market data]"),
+        (GOOD_EN, "[Source 1]", "en", "[即時市場數據]"),
+    ):
+        answer = good.replace(claim, f"{claim} {marker}")
+        assert answer != good
+        assert check_answer_format(answer, FIELDS, 3, lang) == [], marker
 
 
 def test_markdown_link_not_misreported():
@@ -112,15 +125,15 @@ def test_all_field_labels_extractable():
 
 
 def test_fullwidth_brackets():
-    # 全形【】。實測模型在中文語境輸出的是【來源1】【即時市場數據】而非半形，
+    # 全形【】。實測模型在中文語境輸出的是【來源1】而非半形，
     # 只認半形的話這三種違規全都靜悄悄地漏掉。
     full_ok = GOOD_ZH.replace("[來源1]", "【來源1】").replace("[來源2]", "【來源2】")
     assert check_answer_format(full_ok, FIELDS, 3, "zh") == [], full_ok
 
-    full_unknown = full_ok.replace("需求強", "需求強【即時市場數據】")
+    full_unknown = full_ok.replace("需求強", "需求強【市場傳聞】")
     violations = check_answer_format(full_unknown, FIELDS, 3, "zh")
     detail = next(v["detail"] for v in violations if v["rule"] == "unknown_citation_marker")
-    assert "即時市場數據" in detail
+    assert "市場傳聞" in detail
 
     full_oor = full_ok.replace("【來源2】", "【來源9】")
     violations = check_answer_format(full_oor, FIELDS, 3, "zh")
@@ -162,8 +175,8 @@ def test_field_label_used_inline_not_misreported():
 
 def test_rogue_citation_marker_still_caught():
     # 但真的自創標記仍要抓到（這條規則存在的理由）
-    rogue = GOOD_ZH.replace("- **利多**：需求強", "- **利多**：需求強 [即時市場數據]")
-    assert "即時市場數據" in next(
+    rogue = GOOD_ZH.replace("- **利多**：需求強", "- **利多**：需求強 [市場傳聞]")
+    assert "市場傳聞" in next(
         v["detail"] for v in check_answer_format(rogue, FIELDS, 3, "zh")
         if v["rule"] == "unknown_citation_marker")
 
