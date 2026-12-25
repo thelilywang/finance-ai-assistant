@@ -28,6 +28,8 @@
 - **台股新台幣年增率可能漏標或誤標**（`src/tw_amounts.py`）——表頭被切到別段時不標；表頭後緊接無日期欄名、欄數相同的表格時可能誤標。詳見 2026-12-25 章節（第三節）。
 - **鴻海「最新一季營收年增」仍答不出**——含去年同期的 PDF 段落未被檢索到（正確值 +46.5%）。詳見 2026-12-25 章節（第三節）。
 - **即時市場數據會被標成新聞來源編號**（本益比、目標價）——曾在 NVDA 題出現，尚未修正。詳見 2026-12-25 章節（第三節）。
+- **orjson 4 筆漏洞無修正版，CI 暫時忽略**（`.github/workflows/ci.yml`）——新版釋出後升級並移除 `--ignore-vuln`。詳見 2026-12-25 章節（第六節）。
+- **已入庫的台股 PDF 仍是舊版 pypdf 的擷取結果**——重新匯入後才更新。詳見 2026-12-25 章節（第六節）。
 
 ## 後續方向
 
@@ -1093,7 +1095,7 @@ CI 的 `pip-audit` 掃 `requirements.lock`，因四個套件有新公布的漏�
 
 ## 2026-12-25　財報問答的檢索重排、模型主機與金額單位　`RAG` `效能` `資料層`
 
-本章圍繞財報問答：檢索端加入重排、讓模型可改放另一台主機執行、修正台股財報的金額單位與年增率錯誤；問答中另處理引用標記檢查的誤記，並留下一項美股金額期間配錯的待辦。
+本章圍繞財報問答：檢索端加入重排、讓模型可改放另一台主機執行、修正台股財報的金額單位與年增率錯誤；問答中另處理引用標記檢查的誤記，並留下一項美股金額期間配錯的待辦；另處理 CI 因相依套件新漏洞轉紅的問題。
 
 ### 一、財報檢索加入 rerank
 
@@ -1211,17 +1213,32 @@ Dell 題的決策卡把單季 AI 訂單 609 億美元寫成「過去 12 個月�
 - **候選作法**（尚未驗證）：prompt 加規則，引用金額時連同原文期間一起寫。
 - **驗證方式**：另開分支；同一題修改前後各跑多次比較錯誤率，再以其他題確認沒有退步，因為所有題目共用同一份 prompt。
 
+### 六、相依套件漏洞處理
+
+CI 的 pip-audit（機制見 2026-10-28 章節第四節）因新公布的漏洞轉紅，涉及 pypdf 6.21.4 與 orjson 3.13.0。
+
+pypdf 的 CVE-2026-150312（惡意 PDF 可耗盡記憶體）在 7.2.0 修正。`requirements.txt` 下限調為 `>=7.2.0`，重新產生兩個 lock，實裝 7.4.2，只有 pypdf 變動。因跨大版本，以本機 14 份台股財報 PDF 比對新舊版擷取結果：非空白字元完全相同，差異只有空白。數字中的空白變動 87 處，沒有相鄰數字被誤黏，並修好被切斷的數字（例如 `$56,514 ,152` → `$56,514,152`）。第三節的金額換算結果因此有 22 頁不同，多數是原本因數字被切斷而漏換算的金額。
+
+orjson 由 langsmith、langgraph-sdk 帶入，有 PYSEC-2026-4403～4406 共 4 筆漏洞，最新版 3.13.0 仍受影響、無修正版，CI 以 `--ignore-vuln` 暫時忽略。
+
+**取捨**：CI 恢復可用，代價是漏洞仍在，須等新版釋出後升級並移除忽略。
+
+合併後在無資料庫環境測試 388 passed、4 skipped，ruff 與 pip-audit 通過。
+
+**已知限制**：已入庫的 PDF 內容不會自動更新，重新匯入後才會套用新的擷取結果。
+
 ### 改動內容
 
 | 項目 | 改動說明 | commit |
 |---|---|---|
-| 重排 | 新增 `src/rerank.py`；`src/graph.py` 新增 `_search_primary` | 5668825 |
-| 設定 | `src/config.py`、`.env.example` 新增三個 `RERANK_*` 變數 | 5668825 |
-| 評測與測試 | golden set 腳本加 rerank 對照臂；新增 `tests/test_rerank.py` | 5668825 |
-| 文件 | `README.md` 補啟用方式；本節與索引 | 5668825 |
-| 遠端模型主機 | `docker-compose.yml`、`src/config.py`、`.env.example` 支援遠端 Ollama 與帶 key 的重排端點 | 1efcb65 |
-| 錯誤訊息與逾時 | `src/graph.py`、`src/rerank.py`、`src/app.py`、`src/cli.py`、`src/i18n.py`、`src/ingest.py`；對應測試 | 1efcb65 |
-| 金額單位與年增率 | 新增 `src/tw_amounts.py`；`src/graph.py` 的 `generate` 套用；`src/i18n.py` 加說明；`src/vectorstore.py` 新增 `mixed_unit_sources`、`income_statement_texts` | ec8ff9c |
-| 英文營收共識單位 | `src/market.py` 依提問語言給 billion 或「億」；`src/graph.py` 傳入語言；對應測試 | ec8ff9c |
-| 單位換算的評測與測試 | `tests/eval_citation_accuracy.py` 改比對換算後的文字；新增 `tests/test_tw_amounts.py` | ec8ff9c |
-| 引用標記檢查 | `src/graph.py` 的 `check_answer_format` 接受行情區塊名稱；`tests/test_answer_format.py` | 9cd578b |
+| 重排 | 新增 `src/rerank.py`；`src/graph.py` 新增 `_search_primary` | #17 |
+| 設定 | `src/config.py`、`.env.example` 新增三個 `RERANK_*` 變數 | #17 |
+| 評測與測試 | golden set 腳本加 rerank 對照臂；新增 `tests/test_rerank.py` | #17 |
+| 文件 | `README.md` 補啟用方式；本節與索引 | #17 |
+| 遠端模型主機 | `docker-compose.yml`、`src/config.py`、`.env.example` 支援遠端 Ollama 與帶 key 的重排端點 | #17 |
+| 錯誤訊息與逾時 | `src/graph.py`、`src/rerank.py`、`src/app.py`、`src/cli.py`、`src/i18n.py`、`src/ingest.py`；對應測試 | #17 |
+| 金額單位與年增率 | 新增 `src/tw_amounts.py`；`src/graph.py` 的 `generate` 套用；`src/i18n.py` 加說明；`src/vectorstore.py` 新增 `mixed_unit_sources`、`income_statement_texts` | #17 |
+| 英文營收共識單位 | `src/market.py` 依提問語言給 billion 或「億」；`src/graph.py` 傳入語言；對應測試 | #17 |
+| 單位換算的評測與測試 | `tests/eval_citation_accuracy.py` 改比對換算後的文字；新增 `tests/test_tw_amounts.py` | #17 |
+| 引用標記檢查 | `src/graph.py` 的 `check_answer_format` 接受行情區塊名稱；`tests/test_answer_format.py` | #17 |
+| 相依套件漏洞 | `requirements.txt`、兩個 lock、`.github/workflows/ci.yml` | ea1c94e |
