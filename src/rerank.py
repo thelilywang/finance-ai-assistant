@@ -27,6 +27,7 @@ def rerank(question: str, docs: list[dict], top_k: int) -> list[dict]:
         r = requests.post(
             config.RERANK_URL,
             json={"query": question, "documents": [d["content"] for d in docs]},
+            headers={"Authorization": f"Bearer {config.RERANK_API_KEY}"} if config.RERANK_API_KEY else None,
             timeout=config.RERANK_TIMEOUT_SECONDS,
         )
         r.raise_for_status()
@@ -40,7 +41,11 @@ def rerank(question: str, docs: list[dict], top_k: int) -> list[dict]:
         mode, result = "rerank", [docs[s["index"]] for s in ranked[:top_k]]
     except (requests.RequestException, ValueError, KeyError, TypeError, AttributeError) as e:
         # 只記錯誤類型：問句與 chunk 內容不進 log
-        log.warning("rerank 失敗，退回向量排序", extra={"fields": {
-            "node": "retrieve", "error": type(e).__name__}})
+        status = getattr(getattr(e, "response", None), "status_code", None)
+        hint = ("，請確認 RERANK_API_KEY" if status == 401
+                else "，請確認重排服務已啟動、IP 是否改變"
+                if isinstance(e, (requests.ConnectionError, requests.Timeout)) else "")
+        log.warning("rerank 失敗，退回向量排序%s", hint, extra={"fields": {
+            "node": "retrieve", "error": type(e).__name__, "status": status}})
     log_duration(log, "rerank", started, node="retrieve", mode=mode, candidates=len(docs))
     return result

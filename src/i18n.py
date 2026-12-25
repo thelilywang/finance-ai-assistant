@@ -70,6 +70,8 @@ STRINGS = {
         ),
         "generate_timeout": "回答生成逾時，未能完成。下方來源清單仍可參考，請稍後再試或縮小問題範圍。",
         "answer_failed": "回答時與模型的連線中斷，未能完成。請稍後再試一次。",
+        "model_auth_failed": "模型服務拒絕存取（401）。請確認 API key 是否正確。",
+        "model_unreachable": "連不上模型服務。請確認模型主機的 AI 服務已啟動，以及 IP 是否改變。",
         "generate_timeout_partial": "⚠️ 回答在生成途中逾時，以上內容不完整。請稍後再試或縮小問題範圍。",
         "generate_truncated": "⚠️ 回答超過長度上限被截斷，以上內容不完整。請縮小問題範圍後再試。",
         "off_topic": (
@@ -258,6 +260,11 @@ STRINGS = {
         "answer_failed": (
             "The connection to the model was interrupted before the answer finished. "
             "Please try again shortly."
+        ),
+        "model_auth_failed": "The model service refused access (401). Check that the API key is correct.",
+        "model_unreachable": (
+            "Cannot reach the model service. Check that it is running on the model host "
+            "and that the host's IP has not changed."
         ),
         "generate_timeout_partial": (
             "⚠️ The answer timed out mid-generation; the content above is incomplete. "

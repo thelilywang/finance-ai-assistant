@@ -120,3 +120,18 @@ def test_disabled_passes_no_top_k(monkeypatch, searches, post, parallel):
     graph.retrieve_context("q", company="AAPL", doc_type="financial_report")
     assert all("top_k" not in c for c in _primary(searches))
     post.assert_not_called()
+
+
+@pytest.mark.parametrize("key,expected", [("", None), ("k", {"Authorization": "Bearer k"})])
+def test_api_key_header(monkeypatch, post, key, expected):
+    monkeypatch.setattr(rr.config, "RERANK_API_KEY", key)
+    post.return_value = _response(_scores(0.1, 3.0, -2.0, 1.5))
+    rr.rerank("q", DOCS, 2)
+    assert post.call_args.kwargs["headers"] == expected
+
+
+def test_auth_failure_names_the_key(post, caplog):
+    err = requests.HTTPError("401", response=MagicMock(status_code=401))
+    post.side_effect = err
+    assert rr.rerank("q", DOCS, 2) == DOCS[:2]
+    assert "RERANK_API_KEY" in caplog.text

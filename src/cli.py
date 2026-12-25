@@ -11,7 +11,7 @@ from rich.console import Console
 from rich.markdown import Markdown
 
 from . import tracing
-from .graph import build_graph, is_fetching
+from .graph import build_graph, failure_key, is_fetching
 from .i18n import t
 from .logging_setup import setup_logging
 
@@ -83,7 +83,13 @@ async def main() -> None:
             if question.strip().lower() in {"exit", "quit"}:
                 break
 
-            result = await _ask(app, question, session_id)
+            try:
+                result = await _ask(app, question, session_id)
+            except Exception as e:  # noqa: BLE001  只接得出原因的，其餘照舊拋出 traceback
+                if (key := failure_key(e)) == "answer_failed":
+                    raise
+                console.print(f"[red]{t(_UI_LANG, key)}[/red]\n")
+                continue
 
             # 串流時是逐 token 的純文字，最後用 Markdown 重印一次補上排版
             console.print(Markdown(result["answer"]))

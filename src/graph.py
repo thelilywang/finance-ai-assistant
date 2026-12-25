@@ -29,6 +29,7 @@ from functools import lru_cache
 from typing import Annotated, Literal, TypedDict
 
 import httpx
+import ollama
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, ToolMessage
 from langchain_mcp_adapters.client import MultiServerMCPClient
 from langchain_ollama import ChatOllama, OllamaEmbeddings
@@ -89,7 +90,8 @@ def _model_of(state: GraphState) -> str:
 
 # 逾時設定見 config.OLLAMA_TIMEOUT_SECONDS；ChatOllama 的 client_kwargs 會原樣傳給 httpx
 def _client_kwargs() -> dict:
-    return {"timeout": config.OLLAMA_TIMEOUT_SECONDS}
+    # connect 另設 10 秒：模型主機換 IP 或關機時要馬上知道，不能等滿讀取逾時
+    return {"timeout": httpx.Timeout(config.OLLAMA_TIMEOUT_SECONDS, connect=10)}
 
 
 # 只重試連線被拒（Ollama 尚未就緒）——此時一個 token 都還沒送出，重試沒有副作用。
@@ -98,6 +100,16 @@ def _client_kwargs() -> dict:
 # 結構化輸出解析失敗在 temperature 0 下是確定性的，重試只會得到同一個結果
 # （extract_filters 本來就會對任何例外降級成不過濾）。
 _RETRYABLE = (httpx.ConnectError,)
+
+
+def failure_key(e: Exception) -> str:
+    """把回答流程的例外對應到 i18n 訊息。key 錯與連不上都不是「稍後再試」能解的，要分開講。"""
+    if isinstance(e, ollama.ResponseError) and e.status_code == 401:
+        return "model_auth_failed"
+    # ollama 的非串流呼叫會把 httpx.ConnectError 換成內建 ConnectionError
+    if isinstance(e, (httpx.ConnectError, httpx.ConnectTimeout, ConnectionError)):
+        return "model_unreachable"
+    return "answer_failed"
 
 
 @lru_cache(maxsize=8)
@@ -313,6 +325,8 @@ def rewrite_question(state: GraphState) -> GraphState:
     started = time.monotonic()
     try:
         resp = _llms(_model_of(state))["llm"].invoke(prompt)
+    except httpx.ConnectTimeout:  # 連不上主機，後面的節點也會失敗，不必再等一輪
+        raise
     except httpx.TimeoutException:
         # 改寫只是補強：逾時就沿用原問句繼續，不為它卡住整題（不重試，見 _RETRYABLE）
         log.warning("rewrite_question LLM 呼叫逾時，沿用原問句", extra={"fields": {
@@ -489,6 +503,9 @@ def extract_filters(state: GraphState) -> GraphState:
         if parsed is None:
             raise ValueError("structured output 無解析結果")
     except Exception as e:  # noqa: BLE001  結構化輸出解析失敗（模型偏離格式）時降級
+        # key 錯／連不上不是格式問題：降級會誤報成「沒能辨識出哪家公司」，直接拋給 failure_key
+        if failure_key(e) != "answer_failed":
+            raise
         log_duration(log, "extract_filters 結構化輸出失敗", started, node="extract_filters",
                      model=model, qid=qid, ok=False, error=str(e), **usage)
         # ponytail: 降級只撿確定性的兩種：雙掛牌名稱/代號、問句明寫且 DB 有的代號；撿不回
@@ -989,6 +1006,8 @@ async def agent(state: GraphState) -> GraphState:
         resp = await _llms(_model_of(state))["tool"].bind_tools(tools).ainvoke(
             _trim_for_llm(messages)
         )
+    except httpx.ConnectTimeout:  # 連不上主機，不是生成太慢：交給 failure_key 提示
+        raise
     except httpx.TimeoutException:
         # 停滯逾時（失控生成由 num_predict 擋）：不重試，回一則沒有 tool_calls 的空訊息，
         # agent_route 會走到 assemble，用已檢索到的資料作答（沒資料就 no_result）
@@ -1632,6 +1651,8 @@ def generate(state: GraphState) -> GraphState:
 """
     try:
         resp = _llms(_model_of(state))["llm"].invoke(prompt)
+    except httpx.ConnectTimeout:  # 連不上主機，不是生成太慢：交給 failure_key 提示
+        raise
     except httpx.TimeoutException:
         # 不重試、不跑格式檢查（沒有模型輸出可檢）。app.py 串流已吐出的 token 不會被這則
         # answer 取代；逾時前一個 token 都沒送出（如 prefill 停滯）時才直接顯示它，

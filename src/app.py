@@ -19,7 +19,7 @@ from chainlit.data.sql_alchemy import SQLAlchemyDataLayer
 from chainlit.input_widget import Select
 
 from src import config, tracing
-from src.graph import _qid, _side_by_side, append_disclaimer, build_graph, is_fetching, unique_sources
+from src.graph import _qid, _side_by_side, append_disclaimer, build_graph, failure_key, is_fetching, unique_sources
 from src.i18n import STRINGS, detect_lang, detect_question_lang, t
 from src.logging_setup import setup_logging
 from src.tickers import is_tw_ticker
@@ -474,7 +474,7 @@ async def on_message(message: cl.Message):
         log.exception("回答流程失敗", extra={"fields": {
             "qid": _qid(message.content), "model": state["model"], "error": str(e)}})
         await tracker.close()
-        failed = t(content_lang, "answer_failed")
+        failed = t(content_lang, failure_key(e))
         msg.content = f"{msg.content}\n\n{failed}" if msg.content else failed
         await msg.send()
         return

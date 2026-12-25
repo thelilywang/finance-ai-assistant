@@ -62,6 +62,7 @@ EMBED_BATCH_SIZE = max(0, int(os.getenv("EMBED_BATCH_SIZE", "100")))
 TOP_K = 5
 # 財報主檢索的 rerank（llama-server 的 POST /v1/rerank 完整端點）。空字串＝關閉（預設）。
 RERANK_URL = os.getenv("RERANK_URL", "")
+RERANK_API_KEY = os.getenv("RERANK_API_KEY", "")  # 端點需要驗證時才填
 # 送進重排的向量候選數。golden set 26 題實測（向量前 5 命中 20 題）：10 塊命中 23 題、
 # 閒置延遲中位 1.4 秒；20 塊命中 24 題、2.8 秒，生成進行中會拉到 3.8～8.4 秒，故取 10。
 RERANK_CANDIDATES = max(TOP_K, int(os.getenv("RERANK_CANDIDATES", "10")))
