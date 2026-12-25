@@ -1,4 +1,6 @@
 """台股申報仟元金額換算與新台幣年增標註。"""
+import re
+
 import pytest
 from langchain_core.messages import AIMessage
 
@@ -155,13 +157,18 @@ GROSS_2 = "GROSS PROFIT  751,295,421  66  493,395,076  59 "
 ])
 def test_gross_margin_noted(line, rates):
     note = f"（以上為營業毛利，占營收百分比即毛利率：{rates}）"
-    for mixed in (False, True):
-        assert annotate(line, PDF, "zh", mixed) == line.rstrip() + note
+    assert annotate(line, PDF, "zh", mixed=True) == line.rstrip() + note  # 單位不明：只附毛利率
+    out = annotate(line, PDF, "zh")
+    assert out.endswith(note)
+    # 毛利列沒有 $ 也要換算，否則模型自己把仟元換成億元會差 10 倍
+    for amount in re.findall(r"\d{1,3}(?:,\d{3})+", line):
+        assert amount not in out and f"{int(amount.replace(',', '')) / 1e5:,.2f} 億元" in out
 
 
 def test_gross_margin_english_and_with_converted_amounts():
     assert annotate(GROSS_2, PDF, "en") == (
-        GROSS_2.rstrip() + " (gross profit; % of revenue = gross margin: current period 66%, year-ago period 59%)")
+        "GROSS PROFIT  751,295.42 million  66  493,395.08 million  59"
+        " (gross profit; % of revenue = gross margin: current period 66%, year-ago period 59%)")
     out = annotate("營業毛利 $ 751,295,421  66  $ 493,395,076  59", PDF, "zh")
     assert "億元" in out and "毛利率" not in out  # 金額帶 $ 不是認得的格式，只換算
     out = annotate("營業毛利 751,295,421  66  493,395,076  59\n合計 $ 2,000,000", PDF, "zh")
@@ -187,7 +194,7 @@ def test_gross_margin_only_for_pdf():
         assert "毛利率" not in annotate(GROSS_2, source, "zh")
 
 
-def test_generate_margin_only_has_no_thousands_note(monkeypatch):
+def test_generate_gross_margin_row_has_converted_note(monkeypatch):
     prompts = []
 
     class _Stub:
@@ -205,4 +212,4 @@ def test_generate_margin_only_has_no_thousands_note(monkeypatch):
         "retrieved": [{"source": PDF, "content": GROSS_2, "published_at": "2026-11-10"}],
         "history": [],
     })
-    assert "本期 66%" in prompts[0] and "標「億元」者已由仟元換算" not in prompts[0]
+    assert "本期 66%" in prompts[0] and "標「億元」者已由仟元換算" in prompts[0]

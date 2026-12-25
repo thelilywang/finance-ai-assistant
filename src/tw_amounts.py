@@ -126,7 +126,9 @@ def annotate(content: str, source: str, lang: str, mixed: bool = False,
             thousands = False
         elif _THOUSAND_RE.search(line):
             thousands = True
-        skip = ("單位：股" in line or "每股" in line) if api else _skip_pdf(line)
+        skip = ("單位：股" in line or "每股" in line) if api else (
+            # 毛利列沒有 $，但格式已整行確認過，照樣換算
+            _skip_pdf(line) and not _GROSS_RE.fullmatch(line))
         if not skip:
             # ponytail: 沿用最近的期間表頭；其後若有無日期欄名的同欄數表格會誤套，需版面解析才能根治
             columns = next((n for end, n in reversed(headers) if end <= pos), 0)
