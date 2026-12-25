@@ -33,6 +33,7 @@ from src import config
 from src.graph import build_graph, unique_sources
 from src.i18n import detect_question_lang, t
 from src.tw_amounts import annotate, quarter_pair, single_quarter_note
+from src.usd_amounts import annotate_usd
 from src.vectorstore import income_statement_texts, mixed_unit_sources
 
 GOLDEN = Path(__file__).parent / "eval_data" / "retrieval_golden.json"
@@ -130,7 +131,8 @@ async def run_one(app, item: dict) -> dict:
         "id": item["id"], "question": question, "lang": lang, "answer": final.get("answer", ""),
         "source_ids": ordered,
         # 比對模型實際讀到的文字：台股申報金額在 prompt 裡已換算（見 tw_amounts）
-        "sources": ["\n".join(annotate(d["content"], s, lang, s in mixed) for d in retrieved if d["source"] == s)
+        "sources": ["\n".join(annotate_usd(annotate(d["content"], s, lang, s in mixed), s, lang)
+                              for d in retrieved if d["source"] == s)
                     + "\n" + single_quarter_note(raw, s, lang) for s in ordered],
         "elapsed_s": round(time.monotonic() - started, 1),
     }

@@ -350,3 +350,104 @@ def test_primary_search_exception_propagates(monkeypatch, fake_embeddings):
     monkeypatch.setattr(graph, "similarity_search", primary_explodes)
     with pytest.raises(RuntimeError, match="主檢索失敗"):
         graph.retrieve_context("主檢索爆炸", company="AAPL", doc_type="financial_report")
+
+
+# --- 指名季度檢索 ---
+QUARTER_SOURCES = [
+    "TWSE-API:2330:114Q2", "data/202502_2330_AI1.pdf",
+    "TWSE-API:2330:115Q2", "data/202602_2330_AI1.pdf", "data/202601_2330_AI1.pdf",
+]
+API_DOC = {"id": 10, "source": "TWSE-API:2330:115Q2", "doc_type": "financial_report"}
+PDF_DOC = {"id": 11, "source": "data/202602_2330_AI1.pdf", "doc_type": "financial_report"}
+
+
+@pytest.fixture
+def quarter_db(monkeypatch, fake_embeddings):
+    calls = {"list": [], "search": []}
+
+    def fake_list(doc_type, company):
+        calls["list"].append((doc_type, company))
+        return [{"source": s} for s in QUARTER_SOURCES]
+
+    def fake_search(_vector, **kwargs):
+        calls["search"].append(kwargs)
+        if kwargs.get("doc_type") == "news":
+            return [COMPANY_NEWS]
+        if kwargs.get("latest_source_only"):
+            return [LATEST]
+        if not kwargs.get("sources"):
+            return [REPORT]
+        return [d for d in (PDF_DOC, API_DOC) if d["source"] in kwargs["sources"]]
+
+    monkeypatch.setattr(graph, "list_sources", fake_list)
+    monkeypatch.setattr(graph, "similarity_search", fake_search)
+    return calls
+
+
+def test_named_quarter_only_that_quarter(quarter_db):
+    out = graph.retrieve_context("2330 2026 Q2 EPS", company="2330", doc_type="financial_report")
+    # TWSE-API 席位在最前、與主結果去重、補新聞、沒有最新財報席位
+    assert [d["id"] for d in out] == [10, 11, 2]
+    assert not any(c.get("latest_source_only") for c in quarter_db["search"])
+    assert quarter_db["search"][0]["sources"] == ["TWSE-API:2330:115Q2", "data/202602_2330_AI1.pdf"]
+
+
+def test_named_quarter_without_year_takes_latest(quarter_db):
+    graph.retrieve_context("台積電第二季毛利", company="2330", doc_type="financial_report")
+    assert quarter_db["search"][0]["sources"] == ["TWSE-API:2330:115Q2", "data/202602_2330_AI1.pdf"]
+
+
+def test_named_quarter_missing_falls_back(quarter_db):
+    out = graph.retrieve_context("2330 2024 Q2 EPS", company="2330", doc_type="financial_report")
+    assert [d["id"] for d in out] == [6, 1, 2]
+    assert not any(c.get("sources") for c in quarter_db["search"])
+
+
+@pytest.mark.parametrize("question, kwargs", [
+    ("AAPL 2026 Q2 EPS", {"company": "AAPL", "doc_type": "financial_report"}),
+    ("2330 2026 Q2 新聞", {"company": "2330", "doc_type": "news"}),
+    ("2330 2026 Q2 EPS", {"company": "2330", "market": "us"}),
+    ("2026 Q2 EPS", {"company": None}),
+    ("2330 最新一季 EPS", {"company": "2330", "doc_type": "financial_report"}),
+])
+def test_named_quarter_not_applicable_skips_db(quarter_db, question, kwargs):
+    graph.retrieve_context(question, **kwargs)
+    assert quarter_db["list"] == []
+
+
+# --- 台股科目檢索詞 ---
+@pytest.mark.parametrize("question, expected", [
+    ("鴻海 eps", "鴻海 每股盈餘 EPS"),
+    ("鴻海的EPS多少", "鴻海的每股盈餘 EPS多少"),
+    ("鴻海每股盈餘 EPS", "鴻海每股盈餘 EPS"),
+    ("STEPS EPS2", "STEPS EPS2"),
+    ("台積電毛利率", "台積電營業毛利 gross profit 毛利率"),
+    ("台積電營業毛利率", "台積電營業毛利 gross profit 毛利率"),
+    ("TSMC Gross Margin", "TSMC 營業毛利 gross profit 毛利率"),
+])
+def test_expand_tw_terms(question, expected):
+    assert graph._expand_tw_terms(question) == expected
+
+
+@pytest.mark.parametrize("company, expected", [
+    ("2317", "每股盈餘 EPS"), ("AAPL", "EPS"), (None, "EPS"),
+])
+def test_retrieval_uses_expanded_terms_only_for_tw(monkeypatch, fake_embeddings, company, expected):
+    reranked = []
+    monkeypatch.setattr(graph, "similarity_search", _stable_search)
+    monkeypatch.setattr(graph.config, "RERANK_URL", "http://rerank")
+    monkeypatch.setattr(graph, "rerank", lambda q, docs, k: reranked.append(q) or docs)
+    graph.retrieve_context("EPS", company=company, doc_type="financial_report")
+    assert fake_embeddings.calls == [expected]  # 只 embed 一次
+    assert reranked == [expected]
+
+
+def test_named_quarter_uses_expanded_terms_and_original_qid(quarter_db, monkeypatch,
+                                                            fake_embeddings, caplog):
+    graph.retrieve_context("2330 2026 Q2 EPS", company="2330", doc_type="financial_report")
+    assert fake_embeddings.calls == ["2330 2026 Q2 每股盈餘 EPS", "每股盈餘 EPS"]
+    caplog.clear()
+    with caplog.at_level("INFO", logger="graph"):
+        graph.retrieve_context("2330 2024 Q2 EPS", company="2330", doc_type="financial_report")
+    qids = {r.fields["qid"] for r in caplog.records if "qid" in getattr(r, "fields", {})}
+    assert qids == {graph._qid("2330 2024 Q2 EPS")}

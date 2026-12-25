@@ -143,6 +143,7 @@ def similarity_search(
     news_since_days: int | None = None,
     latest_source_only: bool = False,
     market: str | None = None,
+    sources: list[str] | None = None,
 ) -> list[dict]:
     """回傳最相似的 chunk，附上 source 供引用。
 
@@ -159,6 +160,8 @@ def similarity_search(
     指定了 company 時市場已由 company 鎖定，再傳 market 是多餘的；這個參數真正的
     用途是沒有 company 的查詢——「美股醫藥有哪些標的」這類問句過去無從過濾，
     只能靠語意相似度，結果撈回台股大盤新聞。
+
+    sources 有值時只在這些來源裡排序（指名季度的檢索用）。
     """
     filters = []
     params: dict = {"embedding": query_embedding, "top_k": top_k}
@@ -175,6 +178,9 @@ def similarity_search(
         # 不相干的素材回答，比少給幾筆更糟。要放行得由呼叫端不傳 market。
         filters.append("market = %(market)s")
         params["market"] = market
+    if sources:
+        filters.append("source = ANY(%(sources)s)")
+        params["sources"] = sources
     if news_since_days is not None:
         filters.append(
             "(doc_type != 'news' OR published_at >= CURRENT_DATE - %(news_since_days)s)"

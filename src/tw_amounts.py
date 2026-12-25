@@ -31,6 +31,28 @@ _DATE_RE = re.compile(
     r"|\d{3}\s*年\s*(?:\d{1,2}\s*月\s*\d{1,2}\s*日|度|第)"
     r"|\d{3}[./]\d{1,2}[./]\d{1,2}"
 )
+# 整行只能是「毛利科目 + 2 或 4 組（金額 百分比）」；切段後看不到「%」欄名，模型會認不得毛利率
+_GROSS_RE = re.compile(
+    r"\s*(?:\d{4}\s+)?(?:營業毛利(?:\s*[（(](?:毛損|損)[）)])?(?:淨額)?|(?i:gross profit(?:\s*\(loss\))?))"
+    r"(?P<cells>(?:(?:\s+\d{1,3}(?:,\d{3})+\s+(?:100(?:\.0+)?|\d{1,2}(?:\.\d+)?)){2}){1,2})\s*"
+)
+_GROSS_LABELS = {
+    "zh": {2: ("本期", "去年同期"), 4: ("單季", "去年同季", "累計", "去年同期累計")},
+    "en": {2: ("current period", "year-ago period"),
+           4: ("quarter", "year-ago quarter", "year-to-date", "year-ago year-to-date")},
+}
+
+
+def _gross_margin(line: str, lang: str) -> str:
+    m = _GROSS_RE.fullmatch(line)
+    if not m:
+        return ""
+    rates = m["cells"].split()[1::2]
+    labels = _GROSS_LABELS["en" if lang == "en" else "zh"][len(rates)]
+    pairs = [f"{label} {rate}%" for label, rate in zip(labels, rates, strict=True)]
+    if lang == "en":
+        return f" (gross profit; % of revenue = gross margin: {', '.join(pairs)})"
+    return f"（以上為營業毛利，占營收百分比即毛利率：{'、'.join(pairs)}）"
 
 
 def _columns(run: list[re.Match]) -> int:
@@ -79,8 +101,10 @@ def is_tw_pdf(source: str) -> bool:
     return bool(_PDF_SOURCE.search(source))
 
 
-def annotate(content: str, source: str, lang: str, mixed: bool = False) -> str:
-    """台股申報內文的仟元金額換算成億元（en：million），PDF 期間表另附年增率；其他來源原樣回傳。
+def annotate(content: str, source: str, lang: str, mixed: bool = False,
+             margin: bool = True) -> str:
+    """台股申報內文的仟元金額換算成億元（en：million），PDF 期間表另附年增率、毛利列另附毛利率；
+    其他來源原樣回傳。margin=False 不附毛利率，供呼叫端判斷金額是否真的換算過。
 
     mixed：整份申報另有「百萬元」表格（鴻海）。切段後表頭會遺失，此時只換算本段內
     標明仟元的表；年增率與單位無關，照標。
@@ -108,9 +132,13 @@ def annotate(content: str, source: str, lang: str, mixed: bool = False) -> str:
             columns = next((n for end, n in reversed(headers) if end <= pos), 0)
             note = _yoy(line, columns, lang) if columns else ""
             new = _CONVERT_RE.sub(convert, line) if thousands else line
-            out.append(new.rstrip() + note if note else new)
+            new = new.rstrip() + note if note else new
         else:
-            out.append(line)
+            new = line
+        # 百分比與單位無關，略過換算的行與 mixed 申報也照標
+        if margin and not api and (gross := _gross_margin(line, lang)):
+            new = new.rstrip() + gross
+        out.append(new)
         pos += len(line) + 1
     return "\n".join(out)
 

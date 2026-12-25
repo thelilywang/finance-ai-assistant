@@ -42,7 +42,7 @@ from . import config
 from .i18n import t
 from .logging_setup import log_duration
 from .market import get_adr_premium, get_market_snapshot, get_market_snapshots
-from .periods import fix_periods
+from .periods import fix_periods, named_quarters, source_quarter, strip_quarters
 from .rerank import rerank
 from .tickers import (
     ADR_RATIO, COMPANY_NAMES, DUAL_LISTED_NAMES, OTC_ONLY_NAMES, TW_US_DUAL_LISTED, dual_listed_peer, is_tw_ticker,
@@ -50,7 +50,10 @@ from .tickers import (
 )
 from .tracing import node_span
 from .tw_amounts import annotate, is_tw_pdf, quarter_pair, single_quarter_note
-from .vectorstore import income_statement_texts, mixed_unit_sources, pool, similarity_search
+from .usd_amounts import annotate_usd
+from .vectorstore import (
+    income_statement_texts, list_sources, mixed_unit_sources, pool, similarity_search,
+)
 
 
 class GraphState(TypedDict):
@@ -701,6 +704,62 @@ def _merge_latest_report(docs: list[dict], candidates: list[dict]) -> list[dict]
     return extra + docs
 
 
+def _expand_tw_terms(question: str) -> str:
+    """台股問句的口語詞補上財報正式科目名，只用於檢索與重排。
+
+    財報用正式科目名，結構化損益表是密集數字，口語問法時會排到很後面（實測「鴻海 EPS」
+    由 872 塊中第 92 名升到第 1 名）；Q1 台積電只有英文 PDF，所以毛利率同時補英文。
+    """
+    if "每股盈餘" not in question:
+        question = re.sub(r"(?<![A-Za-z\d])EPS(?![A-Za-z\d])", "每股盈餘 EPS", question,
+                          count=1, flags=re.I)
+    return re.sub(r"(?:營業)?毛利率|gross margin", "營業毛利 gross profit 毛利率", question,
+                  count=1, flags=re.I)
+
+
+def _named_quarter_docs(question: str, company: str | None, doc_type: str | None,
+                        market: str | None, qid: str) -> list[dict]:
+    """問句指名季度時只在該季的財報來源裡檢索；不適用或庫內沒有該季回 []（走原流程）。"""
+    # ponytail: 只支援台股，美股來源名稱沒有期間且會計年度各異，要支援需入庫時寫入財季欄位
+    if not company or not is_tw_ticker(company) or doc_type == "news" or market == "us":
+        return []
+    named = named_quarters(question, company)
+    if not named:
+        return []
+
+    by_quarter: dict[tuple[int, int], list[str]] = {}
+    for row in list_sources("financial_report", company):
+        if key := source_quarter(row["source"]):
+            by_quarter.setdefault(key, []).append(row["source"])
+    sources: list[str] = []
+    for year, quarter in named:
+        keys = [k for k in by_quarter if k[1] == quarter and year in (None, k[0])]
+        if keys:
+            sources += by_quarter[max(keys)]  # 沒寫年度取庫內最新的該季
+    sources = list(dict.fromkeys(sources))
+    if not sources:
+        log.info("named_quarter_not_found", extra={"fields": {
+            "node": "retrieve", "qid": qid, "company": company, "quarters": named,
+        }})
+        return []
+
+    query = strip_quarters(question, company)
+    vec, _ = _embed_query_cached(query)
+    kwargs = {"company": company, "doc_type": "financial_report"}
+    docs = similarity_search(
+        vec, top_k=config.RERANK_CANDIDATES if config.RERANK_URL else config.TOP_K,
+        sources=sources, **kwargs,
+    )
+    docs = rerank(query, docs, config.TOP_K)
+    # 結構化損益表是密集數字，常排不過 PDF 段落，故給固定席位
+    api_sources = [s for s in sources if s.startswith("TWSE-API:")]
+    if not api_sources:
+        return docs
+    api_docs = similarity_search(vec, top_k=2 * len(api_sources), sources=api_sources, **kwargs)
+    api_ids = {d["id"] for d in api_docs}
+    return api_docs + [d for d in docs if d["id"] not in api_ids]
+
+
 def retrieve_context(question: str, company: str | None = None, doc_type: str | None = None,
                      news_since_days: int | None = None, market: str | None = None) -> list[dict]:
     """向量檢索 + 既有的補資料規則（doc_type 濾空放寬重查、財報補新聞）。
@@ -709,6 +768,9 @@ def retrieve_context(question: str, company: str | None = None, doc_type: str | 
     四次檢索共用同一個值。不依賴 GraphState，供 LangGraph 節點與未來的 MCP tool 共用。
     """
     started = time.monotonic()
+    qid = _qid(question)  # 以原問句計算，才能和其他節點的 log 串起來
+    if company and is_tw_ticker(company):
+        question = _expand_tw_terms(question)
     query_vec, cache_hit = _embed_query_cached(question)
     embed_ms = round((time.monotonic() - started) * 1000)
 
@@ -716,8 +778,15 @@ def retrieve_context(question: str, company: str | None = None, doc_type: str | 
     # market='both' 帶進 SQL，過濾出零筆。
     market = market if market in ("tw", "us") else None
 
-    parallel = bool(company) and config.RETRIEVE_PARALLEL
-    if parallel:
+    # 指名季度時不插最新財報席位：問舊季度時最新一期會誤導
+    quarter_docs = _named_quarter_docs(question, company, doc_type, market, qid)
+    parallel = not quarter_docs and bool(company) and config.RETRIEVE_PARALLEL
+    if quarter_docs:
+        docs = quarter_docs + similarity_search(
+            query_vec, top_k=3, company=company, doc_type="news",
+            news_since_days=news_since_days,
+        )
+    elif parallel:
         docs = _retrieve_parallel(question, query_vec, company, doc_type, news_since_days, market)
     else:
         docs = _retrieve_sequential(question, query_vec, company, doc_type, news_since_days, market)
@@ -726,7 +795,8 @@ def retrieve_context(question: str, company: str | None = None, doc_type: str | 
     # 三段並行各佔一條，連線不足時會等到 timeout 而不是變慢
     stats = pool.get_stats()
     log_duration(log, "retrieve_context", started, node="retrieve", parallel=parallel,
-                 qid=_qid(question), cache_hit=cache_hit, embed_ms=embed_ms, chunks=len(docs),
+                 qid=qid, cache_hit=cache_hit, embed_ms=embed_ms, chunks=len(docs),
+                 named_quarter=bool(quarter_docs),
                  pool_waiting=stats.get("requests_waiting", 0),
                  pool_size=stats.get("pool_size", 0))
     return docs
@@ -1523,11 +1593,13 @@ def generate(state: GraphState) -> GraphState:
         date = docs[0].get("published_at") or "日期未知"
         # 台股申報的仟元金額先換算好再給模型（見 tw_amounts）
         annotated = [annotate(d["content"], src, lang, src in mixed) for d in docs]
-        contents = "\n".join(annotated)
+        # 英文金額另標中文單位（見 usd_amounts）；不併入 annotated，以免下面誤判為台股換算
+        contents = "\n".join(annotate_usd(c, src, lang) for c in annotated)
         header = f"[{src_label}{idx}] {src}（{date}）"
         if src in mixed:
             header += "\n" + t(lang, "tw_amount_mixed_note")
-        elif annotated != [d["content"] for d in docs]:
+        # 只有毛利率附註、沒換算金額時，不能附「未標單位的金額為仟元」的說明
+        elif any(annotate(d["content"], src, lang, margin=False) != d["content"] for d in docs):
             header += "\n" + t(lang, "tw_amount_note")
         # 已入庫的 ADR 申報表格欄名已遺失，只能在 prompt 端補提醒（單一共用處，不動 ingest）
         parts = src.split(":")
