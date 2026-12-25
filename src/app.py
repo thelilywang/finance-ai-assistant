@@ -22,6 +22,7 @@ from src import config, tracing
 from src.graph import _qid, _side_by_side, append_disclaimer, build_graph, failure_key, is_fetching, unique_sources
 from src.i18n import STRINGS, detect_lang, detect_question_lang, t
 from src.logging_setup import setup_logging
+from src.periods import fix_periods
 from src.tickers import is_tw_ticker
 from src.vectorstore import delete_news_older_than, delete_threads_older_than
 
@@ -150,8 +151,10 @@ def _link_citations(body: str, label: str, lang: str, urls: list[str | None]) ->
 
 
 def _compose_final_content(streamed: str, answer: str, timed_out: bool, lang: str,
-                           truncated: bool = False) -> str:
-    """組最終訊息本文：串流內容為空用 final state 的 answer，否則補逾時／截斷說明（如有）與免責聲明。"""
+                           truncated: bool = False, quarter_note: str = "",
+                           lead_note: str = "") -> str:
+    """組最終訊息本文：串流內容為空用 final state 的 answer，否則補逾時／截斷說明（如有）與免責聲明，
+    缺季說明、關鍵數字表與核對提醒（如有）依序放最前面。"""
     if not streamed:
         # no_result 路徑沒有 generate token，用 final state 的 answer 補上
         return answer
@@ -162,11 +165,20 @@ def _compose_final_content(streamed: str, answer: str, timed_out: bool, lang: st
         streamed = f"{streamed}\n\n{t(lang, 'generate_timeout_partial')}"
     elif truncated:
         streamed = f"{streamed}\n\n{t(lang, 'generate_truncated')}"
+    if lead_note:
+        streamed = f"{lead_note}\n\n{streamed}"
+    if quarter_note:
+        streamed = f"{quarter_note}\n\n{streamed}"
     return append_disclaimer(streamed, lang)
 
 
+# 標題、空行、表格、空行、來源說明
+_KEY_FIGURES_BLOCK = re.compile(r"\*\*(?:關鍵數字（|Key figures \()[^\n]*\n\n(?:\|[^\n]*\n)+\n[^\n]*\n*")
+
+
 def _trim_for_history(answer: str) -> str:
-    """存入 history 前去掉趨勢觀點段落並截斷長度，控制 rewrite/generate prompt 的 token 消耗。"""
+    """存入 history 前去掉關鍵數字表與趨勢觀點段落並截斷長度，控制 rewrite/generate prompt 的 token 消耗。"""
+    answer = _KEY_FIGURES_BLOCK.sub("", answer)  # 否則表會吃掉大半長度
     answer = answer.split("## 📈", 1)[0].rstrip()
     return answer[: config.HISTORY_ANSWER_MAX_CHARS]
 
@@ -311,7 +323,8 @@ async def _stream_answer(state: dict, msg: cl.Message, tracker: _StepTracker) ->
                 continue
             if tracker.step is not None:  # 第一個 generate token 到，關掉還開著的 step
                 await tracker.close()
-            await msg.stream_token(chunk.content)
+            # 前端把成對的 ~ 當刪除線，「8.40~10.03…562~613」中間會被劃掉，改用全形
+            await msg.stream_token(chunk.content.replace("~", "～"))
         elif mode == "updates":
             node = next(iter(payload))
             if node == "extract_filters":
@@ -482,9 +495,13 @@ async def on_message(message: cl.Message):
     answer = final_state["answer"] if final_state else ""
     msg.content = _compose_final_content(
         msg.content, answer, bool(final_state and final_state.get("generate_timed_out")),
-        content_lang, truncated=bool(final_state and final_state.get("generate_truncated")))
+        content_lang, truncated=bool(final_state and final_state.get("generate_truncated")),
+        quarter_note=(final_state or {}).get("quarter_note", ""),
+        lead_note=(final_state or {}).get("lead_note", ""))
 
     if final_state:
+        # 串流內容是模型原始 token，generate 做的期間更正要在這裡補一次
+        msg.content = fix_periods(msg.content, [d["content"] for d in final_state["retrieved"]])
         await _send_with_sources(msg, final_state, message.content, content_lang)
 
     await msg.send()

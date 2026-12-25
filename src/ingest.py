@@ -125,7 +125,7 @@ def _embed_in_batches(embeddings, chunks: list[str], source: str) -> list[list[f
 
 def ingest_text(
     text: str, source: str, company: str | None, doc_type: str, published_at: str | None,
-    title: str | None = None, market: str | None = None,
+    title: str | None = None, market: str | None = None, fiscal: dict | None = None,
 ) -> int:
     """切 chunk → embedding → 寫入 pgvector，回傳寫入的 chunk 數。
 
@@ -133,6 +133,8 @@ def ingest_text(
 
     market 不傳時由 company 的代號格式推定；市場新聞沒有 company（推不出來），
     由呼叫端依來源指定。推定只發生在這一個地方，檢索端直接讀欄位不再推。
+
+    fiscal 是財報期間（fiscal_year／fiscal_quarter／period_end），併入每一塊。
     """
     if market is None and company:
         market = "tw" if is_tw_ticker(company) else "us"
@@ -169,6 +171,7 @@ def ingest_text(
             "chunk_index": i,
             "content": chunk,
             "embedding": vec,
+            **(fiscal or {}),
         }
         for i, (chunk, vec) in enumerate(zip(chunks, vectors, strict=False))  # 長度由 embedding 服務保證，不在此新增拋錯路徑
     ]

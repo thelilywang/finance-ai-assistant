@@ -1,10 +1,13 @@
 """自檢 retrieve_context 的 query embedding 快取與平行預取，不碰真實 Ollama / DB。"""
+import datetime as dt
 import threading
 import time
+from unittest.mock import MagicMock
 
 import pytest
 
 import src.graph as graph
+from src import vectorstore
 
 
 class _Embeddings:
@@ -350,3 +353,236 @@ def test_primary_search_exception_propagates(monkeypatch, fake_embeddings):
     monkeypatch.setattr(graph, "similarity_search", primary_explodes)
     with pytest.raises(RuntimeError, match="主檢索失敗"):
         graph.retrieve_context("主檢索爆炸", company="AAPL", doc_type="financial_report")
+
+
+# --- 指名季度檢索 ---
+QUARTER_SOURCES = [
+    "TWSE-API:2330:114Q2", "data/202502_2330_AI1.pdf",
+    "TWSE-API:2330:115Q2", "data/202602_2330_AI1.pdf", "data/202601_2330_AI1.pdf",
+]
+API_DOC = {"id": 10, "source": "TWSE-API:2330:115Q2", "doc_type": "financial_report"}
+PDF_DOC = {"id": 11, "source": "data/202602_2330_AI1.pdf", "doc_type": "financial_report"}
+
+
+@pytest.fixture
+def quarter_db(monkeypatch, fake_embeddings):
+    calls = {"list": [], "search": []}
+
+    def fake_list(doc_type, company):
+        calls["list"].append((doc_type, company))
+        return [{"source": s} for s in QUARTER_SOURCES]
+
+    def fake_search(_vector, **kwargs):
+        calls["search"].append(kwargs)
+        if kwargs.get("doc_type") == "news":
+            return [COMPANY_NEWS]
+        if kwargs.get("latest_source_only"):
+            return [LATEST]
+        if not kwargs.get("sources"):
+            return [REPORT]
+        return [d for d in (PDF_DOC, API_DOC) if d["source"] in kwargs["sources"]]
+
+    monkeypatch.setattr(graph, "list_sources", fake_list)
+    monkeypatch.setattr(graph, "similarity_search", fake_search)
+    monkeypatch.setattr(graph, "statement_chunks", lambda sources: [])
+    return calls
+
+
+def test_named_quarter_only_that_quarter(quarter_db):
+    out = graph.retrieve_context("2330 2026 Q2 EPS", company="2330", doc_type="financial_report")
+    # TWSE-API 席位在最前、與主結果去重、補新聞、沒有最新財報席位
+    assert [d["id"] for d in out] == [10, 11, 2]
+    assert not any(c.get("latest_source_only") for c in quarter_db["search"])
+    assert quarter_db["search"][0]["sources"] == ["TWSE-API:2330:115Q2", "data/202602_2330_AI1.pdf"]
+
+
+def test_named_quarter_without_year_takes_latest(quarter_db):
+    graph.retrieve_context("台積電第二季毛利", company="2330", doc_type="financial_report")
+    assert quarter_db["search"][0]["sources"] == ["TWSE-API:2330:115Q2", "data/202602_2330_AI1.pdf"]
+
+
+def test_named_quarter_missing_falls_back(quarter_db):
+    out = graph.retrieve_context("2330 2024 Q2 EPS", company="2330", doc_type="financial_report")
+    assert [d["id"] for d in out] == [6, 1, 2]
+    assert not any(c.get("sources") for c in quarter_db["search"])
+
+
+@pytest.mark.parametrize("question, kwargs", [
+    ("AAPL 2026 Q2 新聞", {"company": "AAPL", "doc_type": "news"}),
+    ("AAPL 2026 Q2 EPS", {"company": "AAPL", "market": "tw"}),
+    ("2330 2026 Q2 新聞", {"company": "2330", "doc_type": "news"}),
+    ("2330 2026 Q2 EPS", {"company": "2330", "market": "us"}),
+    ("2026 Q2 EPS", {"company": None}),
+    ("2330 最新一季 EPS", {"company": "2330", "doc_type": "financial_report"}),
+])
+def test_named_quarter_not_applicable_skips_db(quarter_db, question, kwargs):
+    graph.retrieve_context(question, **kwargs)
+    assert quarter_db["list"] == []
+
+
+# --- 台股科目檢索詞 ---
+@pytest.mark.parametrize("question, expected", [
+    ("鴻海 eps", "鴻海 每股盈餘 EPS"),
+    ("鴻海的EPS多少", "鴻海的每股盈餘 EPS多少"),
+    ("鴻海每股盈餘 EPS", "鴻海每股盈餘 EPS"),
+    ("STEPS EPS2", "STEPS EPS2"),
+    ("台積電毛利率", "台積電營業毛利 gross profit 毛利率"),
+    ("台積電營業毛利率", "台積電營業毛利 gross profit 毛利率"),
+    ("TSMC Gross Margin", "TSMC 營業毛利 gross profit 毛利率"),
+])
+def test_expand_tw_terms(question, expected):
+    assert graph._expand_tw_terms(question) == expected
+
+
+@pytest.mark.parametrize("company, expected", [
+    ("2317", "每股盈餘 EPS"), ("AAPL", "EPS"), (None, "EPS"),
+])
+def test_retrieval_uses_expanded_terms_only_for_tw(monkeypatch, fake_embeddings, company, expected):
+    reranked = []
+    monkeypatch.setattr(graph, "similarity_search", _stable_search)
+    monkeypatch.setattr(graph.config, "RERANK_URL", "http://rerank")
+    monkeypatch.setattr(graph, "rerank", lambda q, docs, k: reranked.append(q) or docs)
+    graph.retrieve_context("EPS", company=company, doc_type="financial_report")
+    assert fake_embeddings.calls == [expected]  # 只 embed 一次
+    assert reranked == [expected]
+
+
+def test_named_quarter_uses_expanded_terms_and_original_qid(quarter_db, monkeypatch,
+                                                            fake_embeddings, caplog):
+    graph.retrieve_context("2330 2026 Q2 EPS", company="2330", doc_type="financial_report")
+    assert fake_embeddings.calls == ["2330 2026 Q2 每股盈餘 EPS", "每股盈餘 EPS"]
+    caplog.clear()
+    with caplog.at_level("INFO", logger="graph"):
+        graph.retrieve_context("2330 2024 Q2 EPS", company="2330", doc_type="financial_report")
+    qids = {r.fields["qid"] for r in caplog.records if "qid" in getattr(r, "fields", {})}
+    assert qids == {graph._qid("2330 2024 Q2 EPS")}
+
+
+# --- 美股指名季度 ---
+def _us_row(source, year, quarter, end):
+    return {"source": source, "fiscal_year": year, "fiscal_quarter": quarter,
+            "period_end": dt.date.fromisoformat(end)}
+
+
+US_ROWS = [
+    _us_row("SEC-XBRL:NVDA:a3", 2027, 3, "2026-10-25"),
+    _us_row("EDGAR:NVDA:a3", 2027, 3, "2026-10-25"),
+    _us_row("EDGAR:NVDA:a2", 2027, 2, "2026-07-26"),
+    _us_row("EDGAR:NVDA:b2", 2026, 2, "2025-07-27"),
+    {"source": "EDGAR:NVDA:old", "fiscal_year": None, "fiscal_quarter": None, "period_end": None},
+]
+
+
+@pytest.fixture
+def us_db(monkeypatch, fake_embeddings):
+    calls = {"search": [], "statement": []}
+    xbrl = {"id": 20, "source": "SEC-XBRL:NVDA:a3", "doc_type": "financial_report"}
+    text = {"id": 21, "source": "EDGAR:NVDA:a3", "doc_type": "financial_report"}
+    table = {"id": 22, "source": "EDGAR:NVDA:a3", "doc_type": "financial_report"}
+
+    def fake_search(_vector, **kwargs):
+        calls["search"].append(kwargs)
+        if kwargs.get("doc_type") == "news":
+            return []
+        if kwargs.get("sources") == ["SEC-XBRL:NVDA:a3"]:
+            return [xbrl]
+        return [text, xbrl]
+
+    def fake_statement(sources):
+        calls["statement"].append(sources)
+        return [table, text]
+
+    monkeypatch.setattr(graph, "list_sources", lambda doc_type, company: US_ROWS)
+    monkeypatch.setattr(graph, "similarity_search", fake_search)
+    monkeypatch.setattr(graph, "statement_chunks", fake_statement)
+    return calls
+
+
+def test_us_named_quarter_fixed_seats_and_dedupe(us_db):
+    out = graph.retrieve_context("NVDA FY2027 Q3 營收", company="NVDA", market="us",
+                                 doc_type="financial_report")
+    assert [d["id"] for d in out] == [20, 22, 21]  # XBRL、損益表、排序結果，依 id 去重
+    assert us_db["statement"] == [["SEC-XBRL:NVDA:a3", "EDGAR:NVDA:a3"]]
+
+
+@pytest.mark.parametrize("question, sources, missing", [
+    ("NVDA 第二季", ["EDGAR:NVDA:a2"], []),
+    ("NVDA FY2026 Q3", [], [(2026, 3)]),
+    ("NVDA FY2027 Q2 和 FY2026 Q3", ["EDGAR:NVDA:a2"], [(2026, 3)]),
+])
+def test_us_resolve_quarters(us_db, question, sources, missing):
+    assert graph._resolve_quarters(question, "NVDA")[:2] == (sources, missing)
+
+
+@pytest.mark.parametrize("today, year", [("2026-12-26", 2027), ("2027-03-01", 2028)])
+def test_us_this_year_is_fiscal_year(us_db, monkeypatch, today, year):
+    # 最新一期 FY2027 Q3 期末 2026-10-25，估 FY2027 結束於 2027-01-25
+    class _Date(dt.date):
+        @classmethod
+        def today(cls):
+            return cls.fromisoformat(today)
+
+    monkeypatch.setattr(graph.dt, "date", _Date)
+    _, missing, _ = graph._resolve_quarters("NVDA 今年第一季", "NVDA")
+    assert missing == [(year, 1)]
+
+
+def test_quarter_note(us_db):
+    state = {"question": "NVDA FY2026 Q3 營收", "companies": ["NVDA"]}
+    assert graph._quarter_note(state, "zh") == (
+        "庫內沒有 NVDA FY2026 Q3 的財報，以下引自其他期間的資料。庫內有：FY2027 Q3（截至 2026-10-25）、"
+        "FY2027 Q2（截至 2026-07-26）、FY2026 Q2（截至 2025-07-27）。")
+    assert graph._quarter_note({**state, "market": "tw"}, "zh") == ""
+    assert graph._quarter_note({**state, "doc_type": "news"}, "zh") == ""
+    assert graph._quarter_note({**state, "question": "NVDA FY2027 Q3"}, "zh") == ""
+    assert graph._quarter_note({**state, "question": "NVDA 第一季"}, "en").startswith(
+        "No NVDA filing for Q1 is in the database")
+
+
+def test_quarter_note_tw_and_empty_db(monkeypatch):
+    monkeypatch.setattr(graph, "list_sources",
+                        lambda doc_type, company: [{"source": "TWSE-API:2330:115Q2"}])
+    state = {"question": "2024 Q2 EPS", "companies": ["2330"]}
+    assert graph._quarter_note(state, "zh") == (
+        "庫內沒有 2330 2024 Q2 的財報，以下引自其他期間的資料。庫內有：2026 Q2。")
+    monkeypatch.setattr(graph, "list_sources", lambda doc_type, company: [])
+    assert graph._quarter_note(state, "zh") == "庫內沒有 2330 2024 Q2 的財報，以下引自其他期間的資料。"
+
+
+@pytest.mark.parametrize("timed_out", [False, True])
+def test_generate_quarter_note_and_fiscal_header(us_db, monkeypatch, timed_out):
+    prompts = []
+
+    class _LLM:
+        def invoke(self, prompt):
+            prompts.append(prompt)
+            if timed_out:
+                raise graph.httpx.ReadTimeout("x")
+            return graph.AIMessage(content="答案")
+
+    monkeypatch.setattr(graph, "_llms", lambda model: {"llm": _LLM()})
+    monkeypatch.setattr(graph, "get_market_snapshots", lambda *a, **k: {})
+    doc = {"source": "EDGAR:NVDA:a3", "content": "c", "company": "NVDA",
+           "fiscal_year": 2027, "fiscal_quarter": 4, "period_end": "2026-10-25"}
+    out = graph.generate({"question": "NVDA FY2026 Q3 營收", "companies": ["NVDA"],
+                          "lang": "zh", "model": "", "retrieved": [doc]})
+    note = out["quarter_note"]
+    assert note.startswith("庫內沒有 NVDA FY2026 Q3")
+    assert out["answer"].startswith(note) and out["answer"].count(note) == 1
+    assert note in prompts[0]
+    assert "FY2027 Q4，期末日 2026-10-25" in prompts[0] and "全年度" in prompts[0]
+
+
+def test_statement_chunks_skips_edgar_covered_by_xbrl(monkeypatch):
+    queried = []
+    cursor = MagicMock()
+    cursor.__enter__.return_value = cursor
+    cursor.execute.side_effect = lambda sql, params: queried.append(params["sources"])
+    cursor.fetchall.return_value = []
+    conn = MagicMock()
+    conn.__enter__.return_value = conn
+    conn.cursor.return_value = cursor
+    monkeypatch.setattr(vectorstore, "get_connection", lambda: conn)
+    vectorstore.statement_chunks(
+        ["SEC-XBRL:NVDA:a3", "EDGAR:NVDA:a3", "EDGAR:NVDA:a2", "data/202602_2330_AI1.pdf"])
+    assert queried == [["data/202602_2330_AI1.pdf"], ["EDGAR:NVDA:a2"]]

@@ -171,3 +171,11 @@ def test_chunk_text_token_unit_unregistered_model_falls_back(monkeypatch, caplog
         unreg_chunks = _chunk_with(monkeypatch, "token")
     assert any(getattr(r, "fields", {}).get("reason") == "tokenizer_not_registered" for r in caplog.records)
     assert [len(c) for c in unreg_chunks] == [len(c) for c in char_chunks]
+
+
+def test_ingest_text_merges_fiscal_into_rows(monkeypatch):
+    rows = []
+    monkeypatch.setattr(ingest, "insert_chunks", rows.extend)
+    ingest.ingest_text("x" * 600, "EDGAR:AAPL:a", "AAPL", "financial_report", None,
+                       fiscal={"fiscal_year": 2026, "fiscal_quarter": 3, "period_end": None})
+    assert rows and all(r["fiscal_year"] == 2026 and r["fiscal_quarter"] == 3 for r in rows)

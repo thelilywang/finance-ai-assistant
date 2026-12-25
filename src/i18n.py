@@ -61,6 +61,19 @@ STRINGS = {
             "不得引用，也不得自行換算。引用成長率要標明幣別，以美元計的成長率不得套用在新台幣金額上）"
         ),
         # TWSE 綜合損益表是年初至當季累計，累計 EPS 容易被誤讀成單季 EPS
+        "fiscal_note": (
+            "（公司會計年度 FY{year} Q{quarter}，期末日 {end}；公司的會計年度與日曆年不同，引用時請寫明期末日。"
+            "表格可能同時列有年初至今與去年同期欄位，不得混用）"
+        ),
+        "fiscal_full_year_note": "（本份為年報，數字是全年度，不是第 4 季單季）",
+        "quarter_missing": "庫內沒有 {company} {quarters} 的財報，以下引自其他期間的資料。",
+        "quarter_available": "庫內有：{items}。",
+        "quarter_end": "（截至 {end}）",
+        "quarter_no_year": "第 {q} 季",
+        "list_sep": "、",
+        "quarter_missing_rule": (
+            "（不得把其他季度的數字當成上述庫內沒有的季度；只有來源明確標為該季的去年同期欄位可以引用，並須註明。系統會在回答開頭附上這段說明，不要重複）"
+        ),
         "tw_cumulative_note": (
             "（綜合損益表數字為 {year} 年 1～{month} 月累計、不是第 {q} 季單季；資產負債表為季底時點數）"
         ),
@@ -92,6 +105,26 @@ STRINGS = {
             "這次沒能辨識出你問的是哪家公司。為避免用別家公司的資料回答，"
             "請改用股票代號再問一次，例如「2454 最近營收如何」或「NVDA 最新財報重點」。"
         ),
+        "figures_title_tw": "**關鍵數字（{company}）**　金額單位：新台幣",
+        "figures_title_us": "**關鍵數字（{company}）**",
+        "figures_item": "項目",
+        "figures_single": "{year} Q{quarter} 單季",
+        "figures_ytd": "{year} 1～{month} 月累計",
+        "figures_revenue": "營業收入",
+        "figures_gross": "營業毛利",
+        "figures_margin": "毛利率",
+        "figures_eps_tw": "每股盈餘（基本）",
+        "figures_eps_us": "每股盈餘（稀釋）",
+        "figures_source_tw": "資料來源：公開資訊觀測站 OpenAPI，由程式直接取自結構化資料。",
+        "figures_source_tw_pdf": "資料來源：公開資訊觀測站 OpenAPI、財報 PDF，由程式直接取自結構化資料。",
+        "figures_source_us": "資料來源：SEC XBRL，由程式直接取自結構化資料。",
+        "figures_missing": "— 表示來源無法確認。",
+        "key_figures_rule": (
+            "系統會把下面這張表放在回答開頭。引用表中數字要照表抄寫並標明單季或累計；"
+            "不必逐項重複，也不要自己輸出這張表。"
+        ),
+        "number_unverified": "⚠️ 以下數字未在來源中找到，請自行核對：{items}",
+        "number_unverified_more": "{items} 等 {total} 個",
         "answer_lang_rule": "- 全文以繁體中文回答",
         "trend_header": (
             "## 📈 投資決策參考\n"
@@ -252,6 +285,23 @@ STRINGS = {
             "NT$ thousands and NT$ millions, so other amounts have an unknown unit: do not cite or convert them. "
             "State the currency of any growth rate; never apply a USD-based growth rate to an NT$ amount)"
         ),
+        "fiscal_note": (
+            "(company fiscal quarter FY{year} Q{quarter}, period ending {end}; company fiscal years differ "
+            "from calendar years, so state the period end date when citing. The table may also contain "
+            "year-to-date and prior-year columns, do not mix them up)"
+        ),
+        "fiscal_full_year_note": "(annual report: the figures are full-year, not the single quarter Q4)",
+        "quarter_missing": "No {company} filing for {quarters} is in the database; "
+        "the content below comes from other periods. ",
+        "quarter_available": "Available: {items}.",
+        "quarter_end": " (ending {end})",
+        "quarter_no_year": "Q{q}",
+        "list_sep": ", ",
+        "quarter_missing_rule": (
+            "(Never present another quarter's figures as the missing quarter above; only a prior-year column the source "
+            "clearly dates to that quarter may be cited, and say so. The system puts this "
+            "note at the start of the answer, do not repeat it)"
+        ),
         "tw_cumulative_note": (
             "(income statement figures are cumulative for 1-{month} of ROC year {year}, not the single "
             "quarter Q{q}; the balance sheet is a quarter-end point-in-time figure)"
@@ -305,6 +355,29 @@ STRINGS = {
             "company's data, please ask again using the ticker, such as \"2454 recent revenue\" "
             "or \"NVDA latest earnings highlights\"."
         ),
+        "figures_title_tw": "**Key figures ({company})**",
+        "figures_title_us": "**Key figures ({company})**",
+        "figures_item": "Item",
+        "figures_single": "{year} Q{quarter} (quarter)",
+        "figures_ytd": "{year} first {month} months (cumulative)",
+        "figures_revenue": "Revenue",
+        "figures_gross": "Gross profit",
+        "figures_margin": "Gross margin",
+        "figures_eps_tw": "EPS (basic)",
+        "figures_eps_us": "EPS (diluted)",
+        "figures_source_tw": "Source: MOPS OpenAPI; taken directly from structured data by the program.",
+        "figures_source_tw_pdf": (
+            "Source: MOPS OpenAPI and report PDF; taken directly from structured data by the program."
+        ),
+        "figures_source_us": "Source: SEC XBRL; taken directly from structured data by the program.",
+        "figures_missing": " — means the source could not confirm it.",
+        "key_figures_rule": (
+            "The system places the table below at the top of the answer. When citing its figures, copy them "
+            "exactly and say whether they are single-quarter or cumulative; do not repeat every item and do "
+            "not output this table yourself."
+        ),
+        "number_unverified": "⚠️ These figures were not found in the sources; please verify: {items}",
+        "number_unverified_more": "{items}, and {rest} more",
         "answer_lang_rule": "- Answer entirely in English",
         "trend_header": (
             "## 📈 Investment Decision Reference\n"

@@ -1,4 +1,7 @@
 """台股申報仟元金額換算與新台幣年增標註。"""
+import re
+
+import pytest
 from langchain_core.messages import AIMessage
 
 import src.config as _cfg
@@ -137,3 +140,76 @@ def test_single_quarter_from_cumulative():
     assert "14,942.43 億元" in note and "9,923.79 億元" in note and "66.4%" in note
     assert single_quarter_note({q3: texts[q3]}, q3, "zh") == ""  # 缺上一季
     assert single_quarter_note(texts, q2, "zh") == ""
+
+
+GROSS_2 = "GROSS PROFIT  751,295,421  66  493,395,076  59 "
+
+
+@pytest.mark.parametrize("line, rates", [
+    (GROSS_2, "本期 66%、去年同期 59%"),
+    ("5950 營業毛利淨額     65,307,950   36    44,048,863   35    124,268,821   36    81,837,285   34  ",
+     "單季 36%、去年同季 35%、累計 36%、去年同期累計 34%"),
+    ("5950 營業毛利(損)淨額 171,332       21.0       278,116       38.4        436,211       29.0"
+     "       502,335       37.6        ", "單季 21.0%、去年同季 38.4%、累計 29.0%、去年同期累計 37.6%"),
+    ("Gross profit \u3000 70,307,616 \u3000\u3000 46 \u3000\u3000 73,877,650 \u3000\u3000 49 \u3000\u3000 "
+     "139,362,969 \u3000\u3000 46 \u3000\u3000 147,687,142 \u3000\u3000 49 \u3000",
+     "單季 46%、去年同季 49%、累計 46%、去年同期累計 49%"),
+])
+def test_gross_margin_noted(line, rates):
+    note = f"（以上為營業毛利，占營收百分比即毛利率：{rates}）"
+    assert annotate(line, PDF, "zh", mixed=True) == line.rstrip() + note  # 單位不明：只附毛利率
+    out = annotate(line, PDF, "zh")
+    assert out.endswith(note)
+    # 毛利列沒有 $ 也要換算，否則模型自己把仟元換成億元會差 10 倍
+    for amount in re.findall(r"\d{1,3}(?:,\d{3})+", line):
+        assert amount not in out and f"{int(amount.replace(',', '')) / 1e5:,.2f} 億元" in out
+
+
+def test_gross_margin_english_and_with_converted_amounts():
+    assert annotate(GROSS_2, PDF, "en") == (
+        "GROSS PROFIT  751,295.42 million  66  493,395.08 million  59"
+        " (gross profit; % of revenue = gross margin: current period 66%, year-ago period 59%)")
+    out = annotate("營業毛利 $ 751,295,421  66  $ 493,395,076  59", PDF, "zh")
+    assert "億元" in out and "毛利率" not in out  # 金額帶 $ 不是認得的格式，只換算
+    out = annotate("營業毛利 751,295,421  66  493,395,076  59\n合計 $ 2,000,000", PDF, "zh")
+    assert "本期 66%" in out and "20.00 億元" in out
+
+
+@pytest.mark.parametrize("line", [
+    "5900 營業毛利(毛損)   (  641,451 ) ( 18 ) (  5,813,721 ) ( 72 )   1,605,226   17  (  4,453,098 ) ( 29 ) ",
+    "營業毛利 751,295,421  66",
+    "營業毛利 751,295,421  66  493,395,076  59  1,000  10",
+    "營業毛利 751,295,421  166  493,395,076  59",
+    "營業毛利 751,295,421  -  493,395,076  59",
+    "營業毛利率 751,295,421  66  493,395,076  59",
+    "GROSS PROFIT RATIO 751,295,421  66  493,395,076  59",
+    "本期營業毛利 751,295,421  66  493,395,076  59",
+])
+def test_gross_margin_not_noted(line):
+    assert annotate(line, PDF, "zh") == line
+
+
+def test_gross_margin_only_for_pdf():
+    for source in ("TWSE-API:2330:115Q3", "https://news.example.com/a"):
+        assert "毛利率" not in annotate(GROSS_2, source, "zh")
+
+
+def test_generate_gross_margin_row_has_converted_note(monkeypatch):
+    prompts = []
+
+    class _Stub:
+        def invoke(self, prompt):
+            prompts.append(prompt)
+            return AIMessage(content="stub answer")
+
+    monkeypatch.setattr(_cfg, "ADR_PREMIUM", "off")
+    monkeypatch.setattr(_g, "_llms", lambda model: {"llm": _Stub()})
+    monkeypatch.setattr(_g, "get_market_snapshots", lambda codes, lang: {})
+    monkeypatch.setattr(_g, "mixed_unit_sources", lambda sources: set())
+    _g.generate({
+        "question": "2330 毛利率?", "lang": "zh", "companies": ["2330"], "peer_company": None,
+        "market": "tw", "doc_type": None, "news_since_days": None, "answer_shape": None,
+        "retrieved": [{"source": PDF, "content": GROSS_2, "published_at": "2026-11-10"}],
+        "history": [],
+    })
+    assert "本期 66%" in prompts[0] and "標「億元」者已由仟元換算" in prompts[0]

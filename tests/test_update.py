@@ -4,7 +4,10 @@ MOPS 那軌的 _select_report_file 選檔邏輯，以及官方 OpenAPI 那軌的
 皆為純函式，不連網、不碰 DB。
 """
 import contextlib
+import datetime as dt
 import io
+
+import pytest
 
 import src.update as _u
 from src.update import (
@@ -461,3 +464,48 @@ def test_fetch_sec_financials_current_period_ingested(monkeypatch):
         r = _u.fetch_sec_financials("TSM")
     assert r.ok is True, f"命中當期應入庫，實得 {r}"
     assert ingested == ["SEC-XBRL:TSM:new-acc"], ingested
+
+
+# --- 財報期間由兩軌抓取傳進 ingest_text ---
+
+
+@pytest.mark.parametrize("fetch, fiscal_year", [
+    (_u.fetch_edgar, 2025), (_u.fetch_sec_financials, 2024),
+])
+def test_fetchers_pass_fiscal_period(monkeypatch, fetch, fiscal_year):
+    accession = "0000320193-26-000070"
+    html = ('<ix:nonNumeric contextRef="c" name="dei:DocumentFiscalYearFocus"><span>2025</span>'
+            '</ix:nonNumeric><ix:nonNumeric name="dei:DocumentFiscalPeriodFocus" contextRef="c">Q3'
+            '</ix:nonNumeric><p>' + "Total net sales were 100 billion. " * 40 + "</p>")
+    fact = {"accn": accession, "fy": 2024, "fp": "Q2", "val": 1, "filed": "2026-07-30",
+            "start": "2026-03-29", "end": "2026-06-27"}
+
+    class _R:
+        def __init__(self, j=None, t=""):
+            self._j, self.text = j, t
+
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return self._j
+
+    def _fake_get(url, **kw):
+        if "company_tickers" in url:
+            return _R({"0": {"ticker": "AAPL", "cik_str": 320193}})
+        if "submissions" in url:
+            return _R({"fiscalYearEnd": "0926", "filings": {"recent": {
+                "form": ["10-Q"], "reportDate": ["2026-06-27"], "filingDate": ["2026-07-30"],
+                "accessionNumber": [accession], "primaryDocument": ["aapl.htm"]}}})
+        if "companyfacts" in url:
+            return _R({"facts": {"us-gaap": {"Revenues": {"units": {"USD": [fact]}}}}})
+        return _R(t=html)
+
+    got = {}
+    monkeypatch.setattr(_u.requests, "get", _fake_get)
+    monkeypatch.setattr(_u, "ingest_text", lambda text, **kw: got.update(kw) or 1)
+    _u._company_tickers.cache_clear()
+    assert fetch("AAPL").ok
+    _u._company_tickers.cache_clear()
+    assert got["fiscal"]["fiscal_year"] == fiscal_year
+    assert got["fiscal"]["period_end"] == dt.date(2026, 6, 27)
