@@ -42,6 +42,7 @@ from . import config
 from .i18n import t
 from .logging_setup import log_duration
 from .market import get_adr_premium, get_market_snapshot, get_market_snapshots
+from .number_check import unverified_numbers
 from .periods import fix_periods, named_quarters, source_quarter, strip_quarters
 from .rerank import rerank
 from .tickers import (
@@ -73,6 +74,7 @@ class GraphState(TypedDict):
     generate_timed_out: bool  # generate 呼叫逾時；app 串流已有半截內容時據此補逾時說明
     generate_truncated: bool  # generate 撞 num_predict 上限（done_reason=length）；app 據此補截斷說明
     quarter_note: str  # 指名季度庫內沒有的說明；已含在 answer，app 串流端另補
+    number_note: str  # 回答中找不到依據的數字提醒；同上
     filters_degraded: bool  # extract_filters 降級（LLM 輸出失敗）；撿不回公司時由 ask_company 反問
     ask_market: bool  # 雙掛牌但沒指明市場，需先反問使用者
     market_confirmed: bool  # 使用者已透過反問按鈕明確指定市場，不得再被重抽或問句校正覆蓋
@@ -1638,6 +1640,7 @@ def generate(state: GraphState) -> GraphState:
     src_label = t(lang, "citation_label")  # 引用標記跟隨回答語言（[來源1] / [Source 1]）
     ordered = unique_sources(state["retrieved"])
     context_blocks = []
+    evidence = []  # 回答後核對數字用：只放給模型看的參考資料
     # 單季要用兩季累計相減；直接讀庫，不靠檢索剛好兩季都撈到
     pairs = [p for s in ordered for p in quarter_pair(s)]
     raw = income_statement_texts(pairs) if pairs else {}
@@ -1676,6 +1679,7 @@ def generate(state: GraphState) -> GraphState:
         if config.INJECTION_GUARD == "on":
             contents = f"{t(lang, 'src_start')}\n{contents}\n{t(lang, 'src_end')}"
         context_blocks.append(f"{header}\n{contents}")
+        evidence.append((src, f"{header}\n{contents}"))
     context = "\n\n".join(context_blocks)
 
     history_block = ""
@@ -1816,7 +1820,8 @@ def generate(state: GraphState) -> GraphState:
         log.warning("generate LLM 呼叫逾時", extra={"fields": {
             "node": "generate", "qid": qid, "timeout_s": config.OLLAMA_TIMEOUT_SECONDS}})
         return {**state, "answer": note_prefix + append_disclaimer(t(lang, "generate_timeout"), lang),
-                "allowed_fields": fields, "generate_timed_out": True, "quarter_note": quarter_note}
+                "allowed_fields": fields, "generate_timed_out": True, "quarter_note": quarter_note,
+                "number_note": ""}
     # 免責聲明是固定常數，由程式追加而非要模型複誦：實測 40 筆真實回答只有 11 筆
     # 命中，且寬鬆比對（只找「非投資建議」等關鍵詞）僅多撈到 1 筆——不是模型改寫，
     # 是整段「固定追加」區塊沒生出來時跟著一起掉。文案解不了格式契約（同一個坑
@@ -1831,6 +1836,21 @@ def generate(state: GraphState) -> GraphState:
         log.warning("訂單期間更正", extra={"fields": {
             "node": "generate", "qid": _qid(state["question"])}})
         body = fixed
+    # 回答裡的數字比對參考資料，找不到的提醒使用者（app.py 串流端另補一次）
+    evidence += [("market", market_block + dual_block + note_block), ("question", state["question"])]
+    # 情境解讀／觸發條件裡的門檻是模型設定的條件，不是事實陳述
+    skip = [m[1] for f in ("scenario", "trigger")
+            if (m := _FIELD_LINE_RE.match(t(lang, f"trend_field_{f}")))]
+    number_note = ""
+    if unverified := unverified_numbers(body, evidence, skip):
+        items = t(lang, "list_sep").join(unverified[:8])
+        if len(unverified) > 8:
+            items = t(lang, "number_unverified_more", items=items,
+                      total=len(unverified), rest=len(unverified) - 8)
+        number_note = t(lang, "number_unverified", items=items)
+        note_prefix += f"{number_note}\n\n"
+        log.warning("回答數字未在來源中找到", extra={"fields": {
+            "node": "generate", "qid": _qid(state["question"]), "count": len(unverified)}})
     if truncated:
         body = f"{body}\n\n{t(lang, 'generate_truncated')}" if body else t(lang, "generate_truncated")
     answer = append_disclaimer(body, lang)
@@ -1853,7 +1873,8 @@ def generate(state: GraphState) -> GraphState:
             "violations": violations, "allowed_fields": fields,
             "companies": len(state.get("companies") or [])}})
     return {**state, "answer": note_prefix + answer, "allowed_fields": fields,
-            "generate_truncated": truncated, "quarter_note": quarter_note}
+            "generate_truncated": truncated, "quarter_note": quarter_note,
+            "number_note": number_note}
 
 
 def no_result(state: GraphState) -> GraphState:

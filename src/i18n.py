@@ -105,6 +105,8 @@ STRINGS = {
             "這次沒能辨識出你問的是哪家公司。為避免用別家公司的資料回答，"
             "請改用股票代號再問一次，例如「2454 最近營收如何」或「NVDA 最新財報重點」。"
         ),
+        "number_unverified": "⚠️ 以下數字未在來源中找到，請自行核對：{items}",
+        "number_unverified_more": "{items} 等 {total} 個",
         "answer_lang_rule": "- 全文以繁體中文回答",
         "trend_header": (
             "## 📈 投資決策參考\n"
@@ -335,6 +337,8 @@ STRINGS = {
             "company's data, please ask again using the ticker, such as \"2454 recent revenue\" "
             "or \"NVDA latest earnings highlights\"."
         ),
+        "number_unverified": "⚠️ These figures were not found in the sources; please verify: {items}",
+        "number_unverified_more": "{items}, and {rest} more",
         "answer_lang_rule": "- Answer entirely in English",
         "trend_header": (
             "## 📈 Investment Decision Reference\n"

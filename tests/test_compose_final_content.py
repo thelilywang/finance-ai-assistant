@@ -32,3 +32,9 @@ def test_quarter_note_prepended_once():
     # 沒有串流時 answer 本身已帶說明，不再加一次
     assert _compose_final_content("", "缺季說明\n\nx", False, "zh",
                                   quarter_note="缺季說明").count("缺季說明") == 1
+
+
+def test_number_note_after_quarter_note():
+    out = _compose_final_content("串流內容", "x", False, "zh", quarter_note="缺季", number_note="核對")
+    assert out == append_disclaimer("缺季\n\n核對\n\n串流內容", "zh")
+    assert _compose_final_content("", "核對\n\nx", False, "zh", number_note="核對").count("核對") == 1

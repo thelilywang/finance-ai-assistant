@@ -151,9 +151,10 @@ def _link_citations(body: str, label: str, lang: str, urls: list[str | None]) ->
 
 
 def _compose_final_content(streamed: str, answer: str, timed_out: bool, lang: str,
-                           truncated: bool = False, quarter_note: str = "") -> str:
+                           truncated: bool = False, quarter_note: str = "",
+                           number_note: str = "") -> str:
     """組最終訊息本文：串流內容為空用 final state 的 answer，否則補逾時／截斷說明（如有）與免責聲明，
-    缺季說明（如有）放最前面。"""
+    缺季、數字核對說明（如有）依序放最前面。"""
     if not streamed:
         # no_result 路徑沒有 generate token，用 final state 的 answer 補上
         return answer
@@ -164,6 +165,8 @@ def _compose_final_content(streamed: str, answer: str, timed_out: bool, lang: st
         streamed = f"{streamed}\n\n{t(lang, 'generate_timeout_partial')}"
     elif truncated:
         streamed = f"{streamed}\n\n{t(lang, 'generate_truncated')}"
+    if number_note:
+        streamed = f"{number_note}\n\n{streamed}"
     if quarter_note:
         streamed = f"{quarter_note}\n\n{streamed}"
     return append_disclaimer(streamed, lang)
@@ -488,7 +491,8 @@ async def on_message(message: cl.Message):
     msg.content = _compose_final_content(
         msg.content, answer, bool(final_state and final_state.get("generate_timed_out")),
         content_lang, truncated=bool(final_state and final_state.get("generate_truncated")),
-        quarter_note=(final_state or {}).get("quarter_note", ""))
+        quarter_note=(final_state or {}).get("quarter_note", ""),
+        number_note=(final_state or {}).get("number_note", ""))
 
     if final_state:
         # 串流內容是模型原始 token，generate 做的期間更正要在這裡補一次
