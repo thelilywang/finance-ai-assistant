@@ -42,6 +42,7 @@ from . import config
 from .i18n import t
 from .logging_setup import log_duration
 from .market import get_adr_premium, get_market_snapshot, get_market_snapshots
+from .periods import fix_periods
 from .rerank import rerank
 from .tickers import (
     ADR_RATIO, COMPANY_NAMES, DUAL_LISTED_NAMES, OTC_ONLY_NAMES, TW_US_DUAL_LISTED, dual_listed_peer, is_tw_ticker,
@@ -1687,6 +1688,12 @@ def generate(state: GraphState) -> GraphState:
     usage = _ollama_usage(resp)
     truncated = usage.get("done_reason") == "length"
     body = resp.content or ""
+    # 單季金額被寫成過去 12 個月時，生成後直接改標籤（app.py 串流端另補一次）
+    fixed = fix_periods(body, [d["content"] for d in state["retrieved"]])
+    if fixed != body:
+        log.warning("訂單期間更正", extra={"fields": {
+            "node": "generate", "qid": _qid(state["question"])}})
+        body = fixed
     if truncated:
         body = f"{body}\n\n{t(lang, 'generate_truncated')}" if body else t(lang, "generate_truncated")
     answer = append_disclaimer(body, lang)

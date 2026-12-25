@@ -22,6 +22,7 @@ from src import config, tracing
 from src.graph import _qid, _side_by_side, append_disclaimer, build_graph, failure_key, is_fetching, unique_sources
 from src.i18n import STRINGS, detect_lang, detect_question_lang, t
 from src.logging_setup import setup_logging
+from src.periods import fix_periods
 from src.tickers import is_tw_ticker
 from src.vectorstore import delete_news_older_than, delete_threads_older_than
 
@@ -485,6 +486,8 @@ async def on_message(message: cl.Message):
         content_lang, truncated=bool(final_state and final_state.get("generate_truncated")))
 
     if final_state:
+        # 串流內容是模型原始 token，generate 做的期間更正要在這裡補一次
+        msg.content = fix_periods(msg.content, [d["content"] for d in final_state["retrieved"]])
         await _send_with_sources(msg, final_state, message.content, content_lang)
 
     await msg.send()
