@@ -6,4 +6,14 @@ src/app.py 在 import 時就會 setup_logging，stub 的假紀錄（如 eval_cou
 import os
 import tempfile
 
+import pytest
+
 os.environ["LOG_DIR"] = tempfile.mkdtemp(prefix="pytest-logs-")
+
+
+@pytest.fixture(autouse=True)
+def _no_source_listing(monkeypatch):
+    """generate 會列庫內來源組關鍵數字表；測試預設不碰 DB，需要的測試自行覆寫。"""
+    import src.graph
+
+    monkeypatch.setattr(src.graph, "list_sources", lambda *a, **k: [])

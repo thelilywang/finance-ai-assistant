@@ -81,7 +81,7 @@ def test_generate_puts_note_first_after_quarter_note(monkeypatch, lang):
         "retrieved": [{"source": PDF, "content": "$ 37,553,000", "published_at": "2026-11-10"}],
         "history": [],
     })
-    note = out["number_note"]
+    note = out["lead_note"]
     assert "37.55 億元" in note and "375.53" not in note  # 仟元來源是 375.53 億
     assert ("等 11 個" if lang == "zh" else "and 3 more") in note
     assert note.startswith(t(lang, "number_unverified", items=""))
