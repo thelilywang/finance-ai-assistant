@@ -313,6 +313,7 @@ def test_tw_cumulative_note_only_for_q2_plus(monkeypatch):
     monkeypatch.setattr(_cfg, "ADR_PREMIUM", "off")
     monkeypatch.setattr(_g, "_llms", lambda model: {"llm": stub})
     monkeypatch.setattr(_g, "get_market_snapshots", lambda codes, lang: {})
+    monkeypatch.setattr(_g, "income_statement_texts", lambda sources: {})  # CI 沒有 DB
     docs = [
         {"source": "TWSE-API:2330:115Q2", "content": "EPS 49.33", "published_at": "2026-08-01"},
         {"source": "TWSE-API:2330:115Q1", "content": "EPS 22", "published_at": "2026-05-01"},
