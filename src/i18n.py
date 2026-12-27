@@ -70,9 +70,13 @@ STRINGS = {
         "quarter_available": "庫內有：{items}。",
         "quarter_end": "（截至 {end}）",
         "quarter_no_year": "第 {q} 季",
+        "year_missing": "{year} 任何一季",
+        "year_partial": "{year} 全年（缺 {quarters}）",
         "list_sep": "、",
         "quarter_missing_rule": (
-            "（不得把其他季度的數字當成上述庫內沒有的季度；只有來源明確標為該季的去年同期欄位可以引用，並須註明。系統會在回答開頭附上這段說明，不要重複）"
+            "（上述庫內沒有的期間，財報裡沒有可用的數字：直接說沒有資料，不得拿其他期間、去年同期欄位或自行加總、推算的數字代替；"
+            "只有新聞明確寫出該期間的數字可以引用，並註明來源。引用庫內有的期間時，每個數字都要寫明實際的年度與季別。"
+            "系統會在回答開頭附上這段說明，不要重複）"
         ),
         "tw_cumulative_note": (
             "（綜合損益表數字為 {year} 年 1～{month} 月累計、不是第 {q} 季單季；資產負債表為季底時點數）"
@@ -123,6 +127,7 @@ STRINGS = {
             "系統會把下面這張表放在回答開頭。引用表中數字要照表抄寫並標明單季或累計；"
             "不必逐項重複，也不要自己輸出這張表。"
         ),
+        "number_misdated": "⚠️ 以下數字在回答中標為庫內沒有的期間，期間可能標錯，請勿直接引用：{items}",
         "number_unverified": "⚠️ 以下數字未在來源中找到，請自行核對：{items}",
         "number_unverified_more": "{items} 等 {total} 個",
         "answer_lang_rule": "- 全文以繁體中文回答",
@@ -296,10 +301,14 @@ STRINGS = {
         "quarter_available": "Available: {items}.",
         "quarter_end": " (ending {end})",
         "quarter_no_year": "Q{q}",
+        "year_missing": "any quarter of {year}",
+        "year_partial": "full-year {year} (missing {quarters})",
         "list_sep": ", ",
         "quarter_missing_rule": (
-            "(Never present another quarter's figures as the missing quarter above; only a prior-year column the source "
-            "clearly dates to that quarter may be cited, and say so. The system puts this "
+            "(The filings contain no usable figures for the missing periods above: say there is no data, and never "
+            "substitute figures from other periods, prior-year columns, or your own sums or estimates. Only a figure "
+            "that a news source explicitly gives for that period may be cited, with its source. When citing periods "
+            "that are available, state the actual year and quarter of every figure. The system puts this "
             "note at the start of the answer, do not repeat it)"
         ),
         "tw_cumulative_note": (
@@ -375,6 +384,10 @@ STRINGS = {
             "The system places the table below at the top of the answer. When citing its figures, copy them "
             "exactly and say whether they are single-quarter or cumulative; do not repeat every item and do "
             "not output this table yourself."
+        ),
+        "number_misdated": (
+            "⚠️ The answer attributes these figures to periods not in the database; the period may be wrong, "
+            "do not cite them: {items}"
         ),
         "number_unverified": "⚠️ These figures were not found in the sources; please verify: {items}",
         "number_unverified_more": "{items}, and {rest} more",

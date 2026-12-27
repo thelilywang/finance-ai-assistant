@@ -43,8 +43,8 @@ from .i18n import t
 from .key_figures import render, tw_columns, us_columns
 from .logging_setup import log_duration
 from .market import get_adr_premium, get_market_snapshot, get_market_snapshots
-from .number_check import unverified_numbers
-from .periods import fix_periods, named_quarters, source_quarter, strip_quarters
+from .number_check import misdated_numbers, unverified_numbers
+from .periods import fix_periods, named_quarters, named_years, source_quarter, strip_quarters
 from .rerank import rerank
 from .tickers import (
     ADR_RATIO, COMPANY_NAMES, DUAL_LISTED_NAMES, OTC_ONLY_NAMES, TW_US_DUAL_LISTED, dual_listed_peer, is_tw_ticker,
@@ -726,13 +726,11 @@ def _market_conflicts(company: str, market: str | None) -> bool:
     return market in ("tw", "us") and (market == "tw") != is_tw_ticker(company)
 
 
-def _resolve_quarters(question: str, company: str) -> tuple[list[str], list, dict]:
-    """問句指名季度 -> (命中的來源, 庫內沒有的 (年, 季), 庫內有的 {(年, 季): 期末日})。
+def _report_quarters(company: str) -> tuple[dict, dict, int | None]:
+    """庫內財報 -> ({(年, 季): [來源]}, {(年, 季): 期末日}, 美股的「今年」)。
 
-    沒指名季度時三者皆空且不查庫。台股季別看來源名稱，美股看入庫時寫的會計年度欄位。
+    台股季別看來源名稱，美股看入庫時寫的會計年度欄位。
     """
-    if not named_quarters(question, company):
-        return [], [], {}
     by_quarter: dict[tuple[int, int], list[str]] = {}
     available: dict[tuple[int, int], dt.date | None] = {}
     for row in list_sources("financial_report", company):
@@ -749,7 +747,17 @@ def _resolve_quarters(question: str, company: str) -> tuple[list[str], list, dic
         end, (year, quarter) = max(dated)
         # ponytail: 每季以 92 天估本會計年度的結束日，年度交界前後幾天可能差一年
         this_year = year + (dt.date.today() > end + dt.timedelta(days=(4 - quarter) * 92))
+    return by_quarter, available, this_year
 
+
+def _resolve_quarters(question: str, company: str) -> tuple[list[str], list, dict]:
+    """問句指名季度 -> (命中的來源, 庫內沒有的 (年, 季), 庫內有的 {(年, 季): 期末日})。
+
+    沒指名季度時三者皆空且不查庫。
+    """
+    if not named_quarters(question, company):
+        return [], [], {}
+    by_quarter, available, this_year = _report_quarters(company)
     sources: list[str] = []
     missing = []
     for year, quarter in named_quarters(question, company, this_year):
@@ -761,22 +769,47 @@ def _resolve_quarters(question: str, company: str) -> tuple[list[str], list, dic
     return list(dict.fromkeys(sources)), missing, available
 
 
-def _quarter_note(state: GraphState, lang: str) -> str:
-    """指名的季度庫內沒有時，由程式寫死的說明（不交給模型判斷）；沒有缺漏回空字串。"""
+def _missing_years(question: str, company: str) -> tuple[list[tuple[int, list[int]]], dict]:
+    """問整年 -> ([(年, 缺的季)], 庫內有的期間)。有第 4 季（年報）就是全年數字，不算缺。"""
+    if not named_years(question, company):
+        return [], {}
+    _, available, this_year = _report_quarters(company)
+    missing = []
+    for year, whole in named_years(question, company, this_year):
+        if year is None:
+            if not available:
+                continue
+            year = max(available)[0]
+        absent = [q for q in range(1, 5) if (year, q) not in available]
+        if len(absent) == 4 or (whole and 4 in absent):
+            missing.append((year, absent))
+    return missing, available
+
+
+def _period_gaps(state: GraphState, lang: str) -> tuple[str, dict[str, dict]]:
+    """問到庫內沒有的季度或年度 -> (程式寫死的說明, {有缺口的公司: 庫內有的期間})。
+
+    不交給模型判斷；沒有缺漏回 ("", {})。
+    """
     if state.get("doc_type") == "news":
-        return ""
-    notes = []
+        return "", {}
+    notes, gaps = [], {}
+    sep = t(lang, "list_sep")
     for company in dict.fromkeys(_side_by_side(state)):
         if _market_conflicts(company, state.get("market")):
             continue
-        _, missing, available = _resolve_quarters(state["question"], company)
-        if not missing:
-            continue
         prefix = "" if is_tw_ticker(company) else "FY"
-        sep = t(lang, "list_sep")
-        asked = sep.join(f"{prefix}{y} Q{q}" if y else t(lang, "quarter_no_year", q=q)
-                         for y, q in missing)
-        note = t(lang, "quarter_missing", company=company, quarters=asked)
+        _, missing, available = _resolve_quarters(state["question"], company)
+        asked = [f"{prefix}{y} Q{q}" if y else t(lang, "quarter_no_year", q=q) for y, q in missing]
+        if state.get("answer_shape") != "news":
+            years, in_db = _missing_years(state["question"], company)
+            available = available or in_db
+            asked += [t(lang, "year_missing" if len(absent) == 4 else "year_partial", year=f"{prefix}{y}",
+                        quarters=sep.join(f"Q{q}" for q in absent)) for y, absent in years]
+        if not asked:
+            continue
+        gaps[company] = available
+        note = t(lang, "quarter_missing", company=company, quarters=sep.join(asked))
         if available:
             items = []
             for (y, q), end in sorted(available.items(), reverse=True):
@@ -786,7 +819,7 @@ def _quarter_note(state: GraphState, lang: str) -> str:
                 items.append(item)
             note += t(lang, "quarter_available", items=sep.join(items))
         notes.append(note)
-    return "\n".join(notes)
+    return "\n".join(notes), gaps
 
 
 # 沒指名季度卻問整年或特定年份：最新一季的表答非所問，不放
@@ -1856,7 +1889,7 @@ def generate(state: GraphState) -> GraphState:
         + (guard if config.CROSS_MARKET_GUARD == "common" else ""),
     ])
 
-    quarter_note = _quarter_note(state, lang)
+    quarter_note, gaps = _period_gaps(state, lang)
     note_block = (f"\n{quarter_note}\n{t(lang, 'quarter_missing_rule')}\n" if quarter_note else "")
     note_prefix = f"{quarter_note}\n\n" if quarter_note else ""
     # 關鍵數字表由程式放在回答開頭；給模型看一份，讓它照抄而不是自己換算
@@ -1923,6 +1956,14 @@ def generate(state: GraphState) -> GraphState:
     # 情境解讀／觸發條件裡的門檻是模型設定的條件，不是事實陳述
     skip = [m[1] for f in ("scenario", "trigger")
             if (m := _FIELD_LINE_RE.match(t(lang, f"trend_field_{f}")))]
+    period_note = ""
+    # ponytail: 只核對單一公司；多公司的數字分不出屬於哪一家的庫存期間
+    if len(gaps) == 1 and len(set(_side_by_side(state))) == 1:
+        others = [market_block, *(d["content"] for d in state["retrieved"] if d.get("doc_type") == "news")]
+        if misdated := misdated_numbers(body, next(iter(gaps.values())), others, skip):
+            period_note = t(lang, "number_misdated", items=t(lang, "list_sep").join(misdated[:8]))
+            log.warning("回答數字標成庫內沒有的期間", extra={"fields": {
+                "node": "generate", "qid": _qid(state["question"]), "count": len(misdated)}})
     number_note = ""
     if unverified := unverified_numbers(body, evidence, skip):
         items = t(lang, "list_sep").join(unverified[:8])
@@ -1932,7 +1973,7 @@ def generate(state: GraphState) -> GraphState:
         number_note = t(lang, "number_unverified", items=items)
         log.warning("回答數字未在來源中找到", extra={"fields": {
             "node": "generate", "qid": _qid(state["question"]), "count": len(unverified)}})
-    lead_note = "\n\n".join(filter(None, (figures, number_note)))
+    lead_note = "\n\n".join(filter(None, (figures, period_note, number_note)))
     if lead_note:
         note_prefix += f"{lead_note}\n\n"
     if truncated:

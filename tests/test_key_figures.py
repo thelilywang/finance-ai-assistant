@@ -122,7 +122,7 @@ def test_generate_puts_table_first(db, monkeypatch, timed_out):
 
     monkeypatch.setattr(graph, "_llms", lambda model: {"llm": _LLM()})
     monkeypatch.setattr(graph, "get_market_snapshots", lambda *a, **k: {})
-    monkeypatch.setattr(graph, "_quarter_note", lambda state, lang: "缺季說明")
+    monkeypatch.setattr(graph, "_period_gaps", lambda state, lang: ("缺季說明", {}))
     out = graph.generate({**STATE, "lang": "zh", "model": "", "retrieved": []})
     table = out["lead_note"]  # 照表抄的數字不會被標為找不到
     assert table.startswith("**關鍵數字（2379）**") and "⚠️" not in table

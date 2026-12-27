@@ -3,7 +3,7 @@ import datetime as dt
 import pytest
 
 from src.periods import (
-    fiscal_period, fix_periods, named_quarters, source_quarter, strip_quarters,
+    fiscal_period, fix_periods, named_quarters, named_years, source_quarter, strip_quarters,
 )
 
 SOURCE = ("In the second quarter of fiscal 2027, AI orders totaled $60.9 billion, bringing "
@@ -153,3 +153,29 @@ def test_named_quarters_relative_to_given_year():
 ])
 def test_strip_fiscal_quarters(question):
     assert strip_quarters(question, "NVDA") == "營收"
+
+
+@pytest.mark.parametrize("question, expected", [
+    ("台積電 2025 年全年營收是多少？", [(2025, True)]),
+    ("台積電 114 年營收", [(2025, True)]),
+    ("NVDA FY2025 annual revenue", [(2025, True)]),
+    ("去年營收多少", [(LAST_YEAR, True)]),
+    ("全年營收", [(None, True)]),
+    ("2025 上半年營收", [(2025, False)]),
+    ("今年營收表現", []),
+    ("今年全年營收", [(LAST_YEAR + 1, True)]),
+    ("2025 Q2 營收", []),
+    ("最新一季營收比去年成長多少", []),
+    ("今年和去年全年營收", [(LAST_YEAR + 1, True), (LAST_YEAR, True)]),
+    ("去年同期營收", []),
+    ("2025 年 8 月營收", []),
+    ("2026 Q3 營收較 2025 年增多少", []),
+    ("2026 全年營收展望", []),
+    ("2330 EPS", []),
+])
+def test_named_years(question, expected):
+    assert named_years(question, "2330") == expected
+
+
+def test_named_years_company_code_looks_like_year():
+    assert named_years("2002 營收", "2002") == []

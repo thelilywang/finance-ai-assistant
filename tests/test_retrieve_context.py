@@ -529,13 +529,13 @@ def test_us_this_year_is_fiscal_year(us_db, monkeypatch, today, year):
 
 def test_quarter_note(us_db):
     state = {"question": "NVDA FY2026 Q3 營收", "companies": ["NVDA"]}
-    assert graph._quarter_note(state, "zh") == (
+    assert graph._period_gaps(state, "zh")[0] == (
         "庫內沒有 NVDA FY2026 Q3 的財報，以下引自其他期間的資料。庫內有：FY2027 Q3（截至 2026-10-25）、"
         "FY2027 Q2（截至 2026-07-26）、FY2026 Q2（截至 2025-07-27）。")
-    assert graph._quarter_note({**state, "market": "tw"}, "zh") == ""
-    assert graph._quarter_note({**state, "doc_type": "news"}, "zh") == ""
-    assert graph._quarter_note({**state, "question": "NVDA FY2027 Q3"}, "zh") == ""
-    assert graph._quarter_note({**state, "question": "NVDA 第一季"}, "en").startswith(
+    assert graph._period_gaps({**state, "market": "tw"}, "zh")[0] == ""
+    assert graph._period_gaps({**state, "doc_type": "news"}, "zh")[0] == ""
+    assert graph._period_gaps({**state, "question": "NVDA FY2027 Q3"}, "zh")[0] == ""
+    assert graph._period_gaps({**state, "question": "NVDA 第一季"}, "en")[0].startswith(
         "No NVDA filing for Q1 is in the database")
 
 
@@ -543,10 +543,53 @@ def test_quarter_note_tw_and_empty_db(monkeypatch):
     monkeypatch.setattr(graph, "list_sources",
                         lambda doc_type, company: [{"source": "TWSE-API:2330:115Q2"}])
     state = {"question": "2024 Q2 EPS", "companies": ["2330"]}
-    assert graph._quarter_note(state, "zh") == (
+    assert graph._period_gaps(state, "zh")[0] == (
         "庫內沒有 2330 2024 Q2 的財報，以下引自其他期間的資料。庫內有：2026 Q2。")
     monkeypatch.setattr(graph, "list_sources", lambda doc_type, company: [])
-    assert graph._quarter_note(state, "zh") == "庫內沒有 2330 2024 Q2 的財報，以下引自其他期間的資料。"
+    assert graph._period_gaps(state, "zh")[0] == "庫內沒有 2330 2024 Q2 的財報，以下引自其他期間的資料。"
+
+
+@pytest.mark.parametrize("question, expected", [
+    ("台積電 2025 年全年營收", "2025 任何一季"),
+    ("台積電 2025 營收", "2025 任何一季"),
+    ("2330 2026 全年營收", "2026 全年（缺 Q4）"),
+    ("2330 全年營收", "2026 全年（缺 Q4）"),
+    ("2330 2024 年報", None),  # 有第 4 季就是全年數字
+    ("2330 2026 上半年營收", None),
+    ("2330 最新一季營收", None),
+    ("2330 2026 Q2 營收", None),
+])
+def test_year_gap_note(monkeypatch, question, expected):
+    rows = [{"source": f"TWSE-API:2330:{q}"} for q in ("113Q4", "115Q1", "115Q2", "115Q3")]
+    monkeypatch.setattr(graph, "list_sources", lambda doc_type, company: rows)
+    note, gaps = graph._period_gaps({"question": question, "companies": ["2330"]}, "zh")
+    if expected is None:
+        assert (note, gaps) == ("", {})
+    else:
+        assert note.startswith(f"庫內沒有 2330 {expected} 的財報") and "庫內有：2026 Q3" in note
+        assert (2026, 3) in gaps["2330"]
+    assert graph._period_gaps({"question": question, "companies": ["2330"],
+                               "answer_shape": "news"}, "zh")[0] == ""
+
+
+def test_generate_warns_on_misdated_numbers(monkeypatch):
+    """已知錯誤：2025 Q2 的數字標成 Q3、2026 上半年標成 2025 上半年，數字都在來源裡。"""
+    body = "2025 Q3 單季營收為 9,337.92 億元 [來源1]，2025 上半年累計為 24,044.84 億元 [來源1]。"
+
+    class _LLM:
+        def invoke(self, prompt):
+            return graph.AIMessage(content=body)
+
+    monkeypatch.setattr(graph, "_llms", lambda model: {"llm": _LLM()})
+    monkeypatch.setattr(graph, "get_market_snapshots", lambda *a, **k: {})
+    monkeypatch.setattr(graph, "list_sources",
+                        lambda doc_type, company: [{"source": "TWSE-API:2330:115Q2"}])
+    doc = {"source": "x", "content": "933,792 9,337.92 億元 24,044.84 億元", "company": "2330",
+           "doc_type": "financial_report"}
+    out = graph.generate({"question": "台積電 2025 年全年營收", "companies": ["2330"],
+                          "lang": "zh", "model": "", "retrieved": [doc]})
+    assert out["answer"].startswith("庫內沒有 2330 2025 任何一季 的財報")
+    assert "期間可能標錯，請勿直接引用：9,337.92 億元、24,044.84 億元" in out["lead_note"]
 
 
 @pytest.mark.parametrize("timed_out", [False, True])

@@ -7,7 +7,7 @@ from langchain_core.messages import AIMessage
 import src.config as _cfg
 import src.graph as _g
 from src.i18n import t
-from src.number_check import unverified_numbers
+from src.number_check import misdated_numbers, unverified_numbers
 
 PDF = "data/202603_2330_AI1.pdf"
 FOXCONN = "data/202603_2317_AI1.pdf"
@@ -74,7 +74,7 @@ def test_generate_puts_note_first_after_quarter_note(monkeypatch, lang):
     monkeypatch.setattr(_g, "_llms", lambda model: {"llm": _Stub()})
     monkeypatch.setattr(_g, "get_market_snapshots", lambda codes, lang: {})
     monkeypatch.setattr(_g, "mixed_unit_sources", lambda sources: set())
-    monkeypatch.setattr(_g, "_quarter_note", lambda state, lang: "缺季說明")
+    monkeypatch.setattr(_g, "_period_gaps", lambda state, lang: ("缺季說明", {}))
     out = _g.generate({
         "question": "2330 營收?", "lang": lang, "companies": ["2330"], "peer_company": None,
         "market": "tw", "doc_type": None, "news_since_days": None, "answer_shape": None,
@@ -96,3 +96,44 @@ def test_generate_puts_note_first_after_quarter_note(monkeypatch, lang):
 def test_unitless_formula_and_rough_figures(answer, expected):
     evidence = [("SEC-XBRL:NVDA:1", "營業收入：1,158.44 億美元\n毛利：866.76 億美元")]
     assert unverified_numbers(answer, evidence) == expected
+
+
+TW_DB = {(2026, 1): None, (2026, 2): None, (2026, 3): None}
+
+
+@pytest.mark.parametrize("answer, expected", [
+    ("2025 Q3 單季營收 9,337.92 億元，2025 上半年累計 24,044.84 億元", ["9,337.92 億元", "24,044.84 億元"]),
+    ("2025 年第二季毛利率 35.6%", ["35.6%"]),
+    ("營收 9,337.92 億元（2025 Q3）", ["9,337.92 億元"]),
+    ("2026 全年營收 24,044.84 億元", ["24,044.84 億元"]),  # 缺 Q4
+    ("庫內沒有 2025 全年資料，2026 Q2 單季營收 9,337.92 億元", []),
+    ("2026 上半年累計 24,044.84 億元，較 2025 年同期成長 35.6%", []),
+    ("2026 Q2 營收 12,000 億元，年增 36%，2025 Q2 為基期", []),
+    ("2025 全年營收 3.81 兆元 [來源2]", []),  # 新聞有
+    ("最新單季營收 11,000 億元，2025 全年無資料", []),
+    ("本益比 25.3 倍，股價 1,500 元", []),
+])
+def test_misdated_numbers(answer, expected):
+    assert misdated_numbers(answer, TW_DB, ["2025 全年營收 3.81 兆元"]) == expected
+
+
+def test_misdated_numbers_us_calendar_year():
+    import datetime as dt
+    db = {(2027, 3): dt.date(2026, 10, 25)}
+    assert misdated_numbers("2026 Q3 營收 1,158.44 億美元", db, []) == []  # 改寫成日曆年
+    assert misdated_numbers("FY2026 Q3 營收 1,158.44 億美元", db, []) == ["1,158.44 億美元"]
+
+
+def test_misdated_numbers_allows_market_data():
+    # 台達電案例：即時市場數據的 EPS 落差涵蓋庫內沒有的期間
+    answer = "EPS 低於共識（如 2026 Q4 實際值低於預期 -13.51%）"
+    assert misdated_numbers(answer, TW_DB, []) == ["13.51%"]
+    assert misdated_numbers(answer, TW_DB, ["2026 Q4：實際 9.03、預期 10.44（-13.51%）"]) == []
+
+
+def test_misdated_numbers_skips_clause_saying_no_data():
+    # 台達電案例：前一分句說沒有該期間，後面分句講的是別的期間
+    for answer in ("儘管缺乏 2025 Q2 數據，但近期毛利率維持 34.1%", "There is no data for 2025 Q2, but margin was 34.1%"):
+        assert misdated_numbers(answer, TW_DB, []) == []
+    assert misdated_numbers("2025 Q2 沒有虧損且毛利率 34.1%", TW_DB, []) == ["34.1%"]
+    assert misdated_numbers("2025 Q2 表現穩健，毛利率 34.1%", TW_DB, []) == ["34.1%"]

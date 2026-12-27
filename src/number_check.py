@@ -9,6 +9,7 @@ from collections.abc import Collection
 from decimal import ROUND_FLOOR, ROUND_HALF_UP, Decimal
 from typing import NamedTuple
 
+from .periods import misdated_segments
 from .tw_amounts import is_tw_pdf
 
 _NOISE = re.compile(
@@ -34,6 +35,12 @@ _NOT_AMOUNT = re.compile(
 # 「超過 40%」「1,500 億元以上」是概略說法，不是引用
 _OVER = re.compile(r"(?:超過|逾|突破|高於|低於|不到|(?i:over|above|below|under|(?:more|less) than))\s*$")
 _OR_MORE = re.compile(r"\s*(?:以上|以下|(?i:or (?:more|less)))")
+
+
+# 增減幅是跨期比較，不屬於單一期間
+_GROWTH = re.compile(
+    r"(?:增|減|成長|衰退|上升|下滑|下降|(?i:grew|growth|up|down|increase[ds]?|decrease[ds]?|rose|fell))"
+    r"[^\d，,、。]{0,8}[+\-−]?\d+(?:\.\d+)?\s?[%％]")
 
 
 class _Num(NamedTuple):
@@ -157,6 +164,24 @@ def _drop_fields(answer: str, skip_fields: Collection[str]) -> str:
         if not skipping:
             lines.append(line)
     return "\n".join(lines)
+
+
+def misdated_numbers(answer: str, available: dict, others: list[str],
+                     skip_fields: Collection[str] = ()) -> list[str]:
+    """回答中標成「庫內沒有的期間」的金額與比率；增減幅不算。
+
+    others 是財報以外的依據（新聞、即時市場數據），本來就會寫到庫內沒有的期間，裡面有的數字不算。
+    """
+    amounts, percents = set(), set()
+    for text in others:
+        a, p, _ = _evidence_values("news", text)
+        amounts |= a
+        percents |= p
+    text = _NOISE.sub(" ", _drop_fields(answer, skip_fields))
+    return list(dict.fromkeys(
+        raw for segment in misdated_segments(text, available)
+        for raw, value, step, kind in _claims(_GROWTH.sub(" ", segment))
+        if kind != "bare" and not _found(value, step, percents if kind == "percent" else amounts)))
 
 
 def unverified_numbers(answer: str, evidence: list[tuple[str, str]],
