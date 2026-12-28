@@ -124,3 +124,12 @@ def otc_adr_of(company: str) -> str | None:
     這些 ADR 存在但本專案取不到其財報，僅供回答時附帶告知，不進入市場選擇流程。
     """
     return TW_US_OTC_ONLY.get(company.strip().upper())
+
+
+ALL_NAMES = {**OTC_ONLY_NAMES, **COMPANY_NAMES, **DUAL_LISTED_NAMES}
+
+
+def company_names(code: str) -> list[str]:
+    """回傳代號的已收錄名稱（含別名）；雙掛牌的美股代號查台股那側，沒收錄回 []。"""
+    name = ALL_NAMES.get(_US_TO_TW.get(code, code))
+    return name.split("／") if name else []

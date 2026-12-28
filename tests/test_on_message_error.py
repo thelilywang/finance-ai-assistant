@@ -105,3 +105,23 @@ def test_extract_filters_does_not_hide_host_failure(monkeypatch, exc):
     monkeypatch.setattr(graph, "_llms", lambda model: {"filters": llm})
     with pytest.raises(type(exc)):
         graph.extract_filters({"question": "台股 2330 財報的每股盈餘多少？"})
+
+
+def test_market_pick_reruns_with_rewritten_question(monkeypatch):
+    # 追問「那 2330 呢？」改寫後才有期間與指標，按下市場按鈕重跑時不可退回原句
+    seen = []
+
+    async def stream(state, msg, tracker):
+        seen.append(state)
+        if len(seen) == 1:
+            return {**state, "question": "台積電 2026 Q2 營收？", "companies": ["2330"], "ask_market": True}
+        raise httpx.ConnectError("stop")
+
+    async def pick(final_state, ui_lang):
+        return "tw"
+
+    _setup(monkeypatch, stream)
+    monkeypatch.setattr(app, "_pick_market", pick)
+    _run()
+    assert seen[1]["question"] == "台積電 2026 Q2 營收？"
+    assert (seen[1]["market"], seen[1]["market_confirmed"]) == ("tw", True)

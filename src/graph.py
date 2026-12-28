@@ -48,7 +48,7 @@ from .periods import fix_periods, named_quarters, source_quarter, strip_quarters
 from .rerank import rerank
 from .tickers import (
     ADR_RATIO, COMPANY_NAMES, DUAL_LISTED_NAMES, OTC_ONLY_NAMES, TW_US_DUAL_LISTED, dual_listed_peer, is_tw_ticker,
-    normalize_ticker, otc_adr_of,
+    ALL_NAMES, company_names, normalize_ticker, otc_adr_of,
 )
 from .tracing import node_span
 from .tw_amounts import annotate, is_tw_pdf, quarter_pair, single_quarter_note
@@ -305,6 +305,35 @@ def _last_turn_is_market_reask(history: list[tuple[str, str]]) -> bool:
     return _last_dual_listed(history[-1:]) is not None
 
 
+def _explicit_tickers(question: str) -> list[str]:
+    """問句裡明寫的公司代號：名稱表有收錄或 DB 有資料的才算，擋掉 2025、EPS 這類字。"""
+    cands = _tickers_in(question)
+    known = _known_companies(cands)
+    return [c for c in cands if company_names(c) or c in known]
+
+
+def _keep_explicit_tickers(question: str, rewritten: str, codes: list[str]) -> str:
+    """改寫不得把使用者明寫的代號換成別家公司。
+
+    實測前一題問台達電、接著問「2330 2025 全年營收？」，模型改寫成「台達電 (2330)…」，
+    後面整條流程就答成台達電。貼在代號旁的別家名稱換回正確名稱；代號與名稱都不見了
+    代表公司整個被換掉，改用原問句。使用者自己有寫到的公司名不動（可能是要比較）。
+    """
+    for code in codes:
+        own = company_names(code)
+        if code not in _tickers_in(rewritten) and not any(n in rewritten for n in own):
+            return question
+        others = [n for c in ALL_NAMES for n in company_names(c)
+                  if n not in own and n not in question]
+        wrong = "|".join(map(re.escape, sorted(others, key=len, reverse=True)))
+        right = f"{own[0]}（{code}）" if own else code
+        rewritten = re.sub(
+            rf"(?:{wrong})\s*(?:[（(]\s*{code}\s*[)）]|{code}(?![A-Za-z0-9]))"
+            rf"|(?<![A-Za-z0-9]){code}\s*[（(]\s*(?:{wrong})\s*[)）]",
+            right, rewritten)
+    return rewritten
+
+
 def rewrite_question(state: GraphState) -> GraphState:
     """有對話歷史時，把追問改寫成不依賴上下文的獨立問題；沒有就直接通過。
 
@@ -321,12 +350,17 @@ def rewrite_question(state: GraphState) -> GraphState:
     # 的 M4／M5／M6）。條件本來就寫在句子裡，但和一般規則平級擺著等於沒有約束力。
     reask_block = _MARKET_REASK_RULE if _last_turn_is_market_reask(state["history"]) else ""
 
+    codes = _explicit_tickers(state["question"])
+    ticker_block = "".join(
+        f"新問題明寫的 {c} 是{'／'.join(company_names(c)) or '另一家公司'}，改寫時照寫這個代號，"
+        "不可換成對話紀錄裡的其他公司。\n" for c in codes)
+
     prompt = f"""以下是使用者與財經助理的對話紀錄，以及使用者的新問題。
 若新問題依賴上下文（例如「那毛利率呢？」），請改寫成一個不依賴上下文、可獨立理解的完整問題；
 若新問題本身已經獨立完整，原樣輸出即可。只輸出改寫後的問題，不要有其他文字。
 改寫只補回問句缺少的資訊，不得增加使用者沒問的東西；使用者只問單一市場（只講台股或
 只講美股）時，改寫後也只能有那一個市場，不可擅自擴成兩邊都要。
-{reask_block}
+{reask_block}{ticker_block}
 對話紀錄：
 {_format_history(state["history"])}
 
@@ -346,7 +380,7 @@ def rewrite_question(state: GraphState) -> GraphState:
     rewritten = resp.content.strip()
     # qid 以改寫「後」的問句計算：下游節點看到的都是改寫後的問句，用改寫前的算會讓
     # 這筆紀錄掛在一個之後再也不出現的 qid 上，同一題的耗時就串不起來。
-    question = rewritten or state["question"]
+    question = _keep_explicit_tickers(state["question"], rewritten, codes) or state["question"]
     qid = _qid(question)
     usage = _ollama_usage(resp)
     log_duration(log, "rewrite_question", started, node="rewrite_question",
@@ -425,6 +459,12 @@ def _collapse_dual_listing(companies: list[str]) -> list[str]:
 # 問句裡明寫的代號：大寫英文 1-5 碼，或 4-6 碼數字可帶 1 碼大寫字母。中文問句無空白，
 # 所以用 lookbehind/lookahead 擋掉黏在英數字中間的片段，而不是 \b
 _TICKER_IN_TEXT = re.compile(r"(?<![A-Za-z0-9])(?:[A-Z]{1,5}|\d{4,6}[A-Z]?)(?![A-Za-z0-9])")
+
+
+def _tickers_in(text: str) -> list[str]:
+    """文字裡長得像代號的片段，正規化、去重、保留順序。"""
+    return list(dict.fromkeys(
+        n for raw in _TICKER_IN_TEXT.findall(text) if (n := normalize_ticker(raw))))
 
 
 def _known_companies(cands: list[str]) -> list[str]:
@@ -523,9 +563,8 @@ def extract_filters(state: GraphState) -> GraphState:
         # 原則）。名稱表刻意不建：維護成本高、永遠收不全，且降級極少發生。
         q = state["question"]
         dual = _last_dual_listed([(q, "")])
-        cands = list(dict.fromkeys(
-            n for raw in _TICKER_IN_TEXT.findall(q) if (n := normalize_ticker(raw))))
-        companies = list(dict.fromkeys(([dual] if dual else []) + _known_companies(cands)))
+        companies = list(dict.fromkeys(
+            ([dual] if dual else []) + _known_companies(_tickers_in(q))))
         return {**state, "companies": _collapse_dual_listing(companies), "doc_type": None,
                 "news_since_days": None,
                 "market": state.get("market") or _market_in_question(q),
