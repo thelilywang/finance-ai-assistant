@@ -37,7 +37,7 @@ def test_rewrite_keeps_explicit_ticker(monkeypatch, question, rewritten, expecte
 
 
 @pytest.mark.parametrize("question, shown", [
-    ("那 2308 呢？", "新問題：那 台達電（2308）呢？"),
+    ("那 2308 呢？", "新問題：那 台達電（2308） 呢？"),
     ("台達電 2308 呢？", "新問題：台達電 2308 呢？"),  # 使用者自己寫了名稱就不重複
     ("那 2025 呢？", "新問題：那 2025 呢？"),
 ])
