@@ -221,6 +221,8 @@ def fix_swapped(answer: str, available: dict, columns: dict[tuple[int, int], lis
     return list(fixes.items()), list(left.items())
 
 
+FIX_MARK = "＊"  # 全形：半形 * 成對時會被 Markdown 當成斜體
+
 # 比較、趨勢用語是照錯的數字寫的，換了數字句子也不會對
 _TREND = re.compile(
     r"[較比增減升降漲跌優]|成長|衰退|新[高低]|[高低]於|超過|不到|突破"
@@ -251,7 +253,12 @@ def _swap_column(old: str, segment, claims: list, wrong: list, target: list[tupl
         new = (right[rows[0]] / (nums[0].scale or 1)).quantize(places, ROUND_HALF_UP)
         if not new:
             return None
-        old = old.replace(raw, raw.replace(digits, f"{new:,f}"))
+        fixed = raw.replace(digits, f"{new:,f}")
+        if new == Decimal(digits.replace(",", "")):
+            old = old.replace(raw, fixed)
+        else:
+            # 標在粗體結尾之後：夾在 ** 裡面時，後面接中文字會讓粗體失效
+            old = re.sub(re.escape(raw) + r"(\**)", lambda m, f=fixed: f"{f}{m[1]}{FIX_MARK}", old)
     return old
 
 

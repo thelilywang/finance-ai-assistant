@@ -1540,6 +1540,18 @@ _FIELD_LINE_RE = re.compile(r"^- \*\*(.+?)\*\*[：:]", re.MULTILINE)
 _MARKET_LABELS = {"即時市場數據", "real-time market data"}
 
 
+def apply_fixes(text: str, fixes: list[tuple[str, str]], lang: str) -> str:
+    """套用期間更正，有改到才在免責聲明前（沒有就在結尾）補一行 ＊ 的說明。generate 與 app 串流端共用。"""
+    fixed = text
+    for old, new in fixes:
+        fixed = fixed.replace(old, new)
+    if fixed == text:
+        return text
+    body, disclaimer, rest = fixed.partition(t(lang, "disclaimer"))
+    note = f"{body.rstrip()}\n\n{t(lang, 'number_fixed')}"
+    return f"{note}\n\n{disclaimer}{rest}" if disclaimer else note
+
+
 def append_disclaimer(answer: str, lang: str) -> str:
     """回答結尾補上免責聲明，已經有的話原樣回傳。
 
@@ -2005,11 +2017,13 @@ def generate(state: GraphState) -> GraphState:
     if "news" not in (state.get("doc_type"), state.get("answer_shape")):
         fixes, swapped = _swapped_numbers(body, asked, skip, lang)
     if fixes:
-        for old, new in fixes:
-            body = body.replace(old, new)
+        body = apply_fixes(body, fixes, lang)
         evidence += [("key_figures", new) for _, new in fixes]
+        # 只記數字不記句子，與其他 log 一致
+        changed = [f"{a}→{b}" for pair in fixes
+                   for a, b in zip(*(re.findall(r"\d[\d,.]*", s) for s in pair), strict=False) if a != b]
         log.warning("季別數字更正", extra={"fields": {
-            "node": "generate", "qid": _qid(state["question"]), "count": len(fixes)}})
+            "node": "generate", "qid": _qid(state["question"]), "count": len(fixes), "changed": changed}})
     if swapped:
         swapped_note = t(lang, "number_swapped", items=t(lang, "list_sep").join(
             t(lang, "number_swapped_item", number=n, period=p) for n, p in swapped[:8]))

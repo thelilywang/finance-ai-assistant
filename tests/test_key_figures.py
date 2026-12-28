@@ -143,4 +143,12 @@ def test_generate_corrects_swapped_quarter(db, monkeypatch):
                                 "retrieved": [doc]}) for companies in (["2379"], ["2379", "2330"]))
     assert "⚠️" not in one["lead_note"] and "375.53" not in one["body_fixes"][0][1]
     assert one["body_fixes"][0][1] in one["answer"] and one["body_fixes"][0][0] not in one["answer"]
+    note = graph.t("zh", "number_fixed")
+    assert one["answer"].count(note) == 1 and note not in two["answer"]
+    # app 串流端：說明在免責聲明之前，沒改到就不加；存進 history 時註記要拿掉
+    streamed = graph.append_disclaimer("2026 Q1 單季營收 375.53 億元 [來源1]。", "zh")
+    shown = graph.apply_fixes(streamed, one["body_fixes"], "zh")
+    assert shown.index(note) < shown.index(graph.t("zh", "disclaimer"))
+    assert graph.apply_fixes("無關", one["body_fixes"], "zh") == "無關"
+    assert "＊" in shown and "＊" not in _trim_for_history(shown)
     assert "375.53 億元（應為 2026 Q2 單季）" in two["lead_note"] and two["body_fixes"] == []
