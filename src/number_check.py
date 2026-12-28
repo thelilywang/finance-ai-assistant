@@ -1,6 +1,6 @@
 """回答後核對數字：回答裡的金額、EPS、百分比由程式比對參考資料。
 
-只回報找不到依據的數字，不改寫、不擋輸出。原則：寧可漏標、不可亂標。
+找不到依據的數字只回報；標錯季別的，整段都能換成該季正確值才更正。原則：寧可漏標、不可亂標。
 """
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ from collections.abc import Collection
 from decimal import ROUND_FLOOR, ROUND_HALF_UP, Decimal
 from typing import NamedTuple
 
-from .periods import misdated_segments
+from .periods import misdated_segments, quarter_segments
 from .tw_amounts import is_tw_pdf
 
 _NOISE = re.compile(
@@ -161,8 +161,7 @@ def _drop_fields(answer: str, skip_fields: Collection[str]) -> str:
             skipping = m[1].rstrip("：:") in skip_fields
         elif line.startswith("#"):
             skipping = False
-        if not skipping:
-            lines.append(line)
+        lines.append(" " * len(line) if skipping else line)  # 留空白，其餘文字的位置不變
     return "\n".join(lines)
 
 
@@ -182,6 +181,78 @@ def misdated_numbers(answer: str, available: dict, others: list[str],
         raw for segment in misdated_segments(text, available)
         for raw, value, step, kind in _claims(_GROWTH.sub(" ", segment))
         if kind != "bare" and not _found(value, step, percents if kind == "percent" else amounts)))
+
+
+def fix_swapped(answer: str, available: dict, columns: dict[tuple[int, int], list[tuple[str, dict]]],
+                skip_fields: Collection[str] = (), rewrite: bool = True,
+                ) -> tuple[list[tuple[str, str]], list[tuple[str, str]]]:
+    """庫內兩季互相標錯的營收、毛利金額：([(原句片段, 更正後)], [(改不了的數字, 正確欄名)])。
+
+    columns 是 {(年, 季): 關鍵數字表的欄位}。同一段已有該季自己的數字時不算錯：
+    「Q2 的 A 增至 B」「Q3 為 A，上一季為 B」都是正確寫法。rewrite=False 時一律只提醒。
+    """
+    def matches(value: Decimal, step: Decimal, key: tuple[int, int]) -> list[tuple[str, dict, int]]:
+        return [(header, row, i) for i, (header, row) in enumerate(columns[key])
+                if _found(value, step, {row[r] for r in ("revenue", "gross") if r in row})]
+
+    text = _NOISE.sub(lambda m: " " * len(m[0]), _drop_fields(answer, skip_fields))
+    segments = quarter_segments(text, available)
+    fixes, left = {}, {}
+    for s in segments:
+        claims = _claims(s.text)
+        # 兩位有效數字以內太粗略，會碰巧相符
+        amounts = [c for c in claims if c[3] == "amount" and c[1] >= c[2] * 100]
+        if s.period not in columns or any(matches(v, step, s.period) for _, v, step, _ in amounts):
+            continue
+        wrong = []
+        for raw, value, step, _ in amounts:
+            hits = [h for key in columns for h in matches(value, step, key)]
+            if len(hits) == 1:
+                wrong.append((raw, *hits[0]))
+        if not wrong:
+            continue
+        old = answer[s.start:s.end]
+        overlaps = any(o is not s and o.start < s.end and s.start < o.end for o in segments)
+        new = None if overlaps or not rewrite else _swap_column(old, s, claims, wrong, columns[s.period])
+        if new:
+            fixes[old] = new
+        else:
+            left.update((raw, header) for raw, header, _, _ in wrong)
+    return list(fixes.items()), list(left.items())
+
+
+# 比較、趨勢用語是照錯的數字寫的，換了數字句子也不會對
+_TREND = re.compile(
+    r"[較比增減升降漲跌優]|成長|衰退|新[高低]|[高低]於|超過|不到|突破"
+    r"|\b(?:gr[eo]w\w*|up|down|increas\w*|decreas\w*|declin\w*|rose|fell|higher|lower|record|than|compared|versus|vs)\b",
+    re.I)
+_CUMULATIVE = re.compile(r"累計|累積|上半年|前[二三2-3]季|月|cumulative|year[- ]to[- ]date|YTD|months|first half", re.I)
+_ROW_NAMES = {"revenue": re.compile(r"營收|營業收入|revenue|sales", re.I),
+              "gross": re.compile(r"毛利(?!率)|gross profit", re.I),
+              "margin": re.compile(r"毛利率|gross margin", re.I),
+              "eps": re.compile(r"每股盈餘|EPS|earnings per share", re.I)}
+
+
+def _swap_column(old: str, segment, claims: list, wrong: list, target: list[tuple[str, dict]]) -> str | None:
+    """整段數字從標錯的那一欄換成該季同類欄位的值；有任何一個換不了就回 None，不改一半。"""
+    source, index = wrong[0][2:]
+    if (any(w[2] is not source for w in wrong) or index >= len(target) or _TREND.search(segment.sentence)
+            or bool(_CUMULATIVE.search(segment.text)) != (index == 1)):
+        return None
+    right = target[index][1]
+    for raw, value, step, kind in claims:
+        rows = [r for r in (("margin",) if kind == "percent" else ("revenue", "gross", "eps"))
+                if r in source and _found(value, step, {source[r]}) and _ROW_NAMES[r].search(segment.text)]
+        nums = _parse(raw)
+        if len(rows) != 1 or right.get(rows[0], -1) < 0 or len(nums) != 1 or old.count(raw) != 1:
+            return None
+        digits = nums[0].digits
+        places = Decimal(1).scaleb(-len(digits.partition(".")[2]))
+        new = (right[rows[0]] / (nums[0].scale or 1)).quantize(places, ROUND_HALF_UP)
+        if not new:
+            return None
+        old = old.replace(raw, raw.replace(digits, f"{new:,f}"))
+    return old
 
 
 def unverified_numbers(answer: str, evidence: list[tuple[str, str]],

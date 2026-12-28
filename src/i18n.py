@@ -128,6 +128,8 @@ STRINGS = {
             "不必逐項重複，也不要自己輸出這張表。"
         ),
         "number_misdated": "⚠️ 以下數字在回答中標為庫內沒有的期間，期間可能標錯，請勿直接引用：{items}",
+        "number_swapped": "⚠️ 以下數字在回答中標錯期間，請以括號內為準：{items}",
+        "number_swapped_item": "{number}（應為 {period}）",
         "number_unverified": "⚠️ 以下數字未在來源中找到，請自行核對：{items}",
         "number_unverified_more": "{items} 等 {total} 個",
         "answer_lang_rule": "- 全文以繁體中文回答",
@@ -389,6 +391,8 @@ STRINGS = {
             "⚠️ The answer attributes these figures to periods not in the database; the period may be wrong, "
             "do not cite them: {items}"
         ),
+        "number_swapped": "⚠️ The answer gives the wrong period for these figures; the correct one is in brackets: {items}",
+        "number_swapped_item": "{number} (should be {period})",
         "number_unverified": "⚠️ These figures were not found in the sources; please verify: {items}",
         "number_unverified_more": "{items}, and {rest} more",
         "answer_lang_rule": "- Answer entirely in English",

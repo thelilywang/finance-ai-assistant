@@ -43,7 +43,7 @@ from .i18n import t
 from .key_figures import render, tw_columns, us_columns
 from .logging_setup import log_duration
 from .market import get_adr_premium, get_market_snapshot, get_market_snapshots
-from .number_check import misdated_numbers, unverified_numbers
+from .number_check import fix_swapped, misdated_numbers, unverified_numbers
 from .periods import fix_periods, named_quarters, named_years, source_quarter, strip_quarters
 from .rerank import rerank
 from .tickers import (
@@ -76,6 +76,7 @@ class GraphState(TypedDict):
     generate_truncated: bool  # generate 撞 num_predict 上限（done_reason=length）；app 據此補截斷說明
     quarter_note: str  # 指名季度庫內沒有的說明；已含在 answer，app 串流端另補
     lead_note: str  # 關鍵數字表＋數字核對提醒；同上
+    body_fixes: list[tuple[str, str]]  # generate 更正的 (原句片段, 更正後)；app 串流端另補
     filters_degraded: bool  # extract_filters 降級（LLM 輸出失敗）；撿不回公司時由 ask_company 反問
     ask_market: bool  # 雙掛牌但沒指明市場，需先反問使用者
     market_confirmed: bool  # 使用者已透過反問按鈕明確指定市場，不得再被重抽或問句校正覆蓋
@@ -870,6 +871,15 @@ def _build_key_figures(question: str, company: str, lang: str) -> str:
     else:
         keys = []
 
+    plan, quarters = _quarter_columns(company, by_quarter, keys, lang)
+    if not any(p[2] for p in plan):
+        return ""
+    return render(company, quarters, tw, any(p[4] for p in plan), lang)
+
+
+def _quarter_columns(company: str, by_quarter: dict, keys: list, lang: str) -> tuple[list, list]:
+    """各季的 (取用的來源, 關鍵數字表欄位)；by_quarter 是 {(年, 季): [來源列]}。"""
+    tw = is_tw_ticker(company)
     prefix = "TWSE-API:" if tw else "SEC-XBRL:"
     plan = []  # (年, 季, 結構化來源, 上一季來源, PDF 來源, 期末日)
     for year, quarter in keys:
@@ -881,20 +891,46 @@ def _build_key_figures(question: str, company: str, lang: str) -> str:
         end = next((str(r["period_end"]) for r in rows if r.get("period_end")), None)
         plan.append((year, quarter, structured, previous, pdfs, end))
     if not any(p[2] for p in plan):
-        return ""
+        return plan, []
 
     texts = income_statement_texts([s for p in plan for group in p[2:5] for s in group])
 
     def joined(sources: list[str]) -> str:
         return "\n".join(texts.get(s, "") for s in sources)
 
-    quarters = [
+    return plan, [
         tw_columns(year, quarter, joined(structured), joined(previous),
                    [texts.get(s, "") for s in pdfs], lang)
         if tw else us_columns(year, quarter, joined(structured), end, lang)
         for year, quarter, structured, previous, pdfs, end in plan
     ]
-    return render(company, quarters, tw, any(p[4] for p in plan), lang)
+
+
+def _swapped_numbers(body: str, companies: list[str], skip: list[str],
+                     lang: str) -> tuple[list[tuple[str, str]], list[tuple[str, str]]]:
+    """逐家核對回答有沒有把庫內某一季的金額標成另一季：(可直接更正的片段, 只能提醒的數字)。"""
+    fixes, left = [], {}
+    for company in companies:
+        try:
+            _, available, _ = _report_quarters(company)
+            if len(available) < 2:
+                continue
+            by_quarter: dict[tuple[int, int], list[dict]] = {}
+            for row in list_sources("financial_report", company):
+                key = (source_quarter(row["source"]) if is_tw_ticker(company)
+                       else (row.get("fiscal_year"), row.get("fiscal_quarter")))
+                if key in available:
+                    by_quarter.setdefault(key, []).append(row)
+            keys = sorted(by_quarter)[-8:]
+            _, columns = _quarter_columns(company, by_quarter, keys, lang)
+            # ponytail: 多家公司時分不出句子在講哪一家，只提醒不改；要改得先認出每句的公司
+            fixed, unfixed = fix_swapped(body, available, dict(zip(keys, columns, strict=False)), skip,
+                                         rewrite=len(companies) == 1)
+            fixes += fixed
+            left.update(unfixed)
+        except Exception as e:  # noqa: BLE001  核對是附加資訊，不可讓回答失敗
+            log.warning("期間核對失敗", extra={"fields": {"node": "generate", "company": company, "error": str(e)}})
+    return fixes, list(left.items())
 
 
 def _named_quarter_docs(question: str, company: str | None, doc_type: str | None,
@@ -1956,14 +1992,29 @@ def generate(state: GraphState) -> GraphState:
     # 情境解讀／觸發條件裡的門檻是模型設定的條件，不是事實陳述
     skip = [m[1] for f in ("scenario", "trigger")
             if (m := _FIELD_LINE_RE.match(t(lang, f"trend_field_{f}")))]
-    period_note = ""
-    # ponytail: 只核對單一公司；多公司的數字分不出屬於哪一家的庫存期間
-    if len(gaps) == 1 and len(set(_side_by_side(state))) == 1:
+    period_note = swapped_note = ""
+    asked = list(dict.fromkeys(_side_by_side(state)))
+    # ponytail: 多公司的數字分不出屬於哪一家，每家都有缺口時才核對，且任一家有的期間都不標
+    if gaps and len(gaps) == len(asked):
         others = [market_block, *(d["content"] for d in state["retrieved"] if d.get("doc_type") == "news")]
-        if misdated := misdated_numbers(body, next(iter(gaps.values())), others, skip):
+        if misdated := misdated_numbers(body, {k: v for g in gaps.values() for k, v in g.items()}, others, skip):
             period_note = t(lang, "number_misdated", items=t(lang, "list_sep").join(misdated[:8]))
             log.warning("回答數字標成庫內沒有的期間", extra={"fields": {
                 "node": "generate", "qid": _qid(state["question"]), "count": len(misdated)}})
+    fixes, swapped = [], []
+    if "news" not in (state.get("doc_type"), state.get("answer_shape")):
+        fixes, swapped = _swapped_numbers(body, asked, skip, lang)
+    if fixes:
+        for old, new in fixes:
+            body = body.replace(old, new)
+        evidence += [("key_figures", new) for _, new in fixes]
+        log.warning("季別數字更正", extra={"fields": {
+            "node": "generate", "qid": _qid(state["question"]), "count": len(fixes)}})
+    if swapped:
+        swapped_note = t(lang, "number_swapped", items=t(lang, "list_sep").join(
+            t(lang, "number_swapped_item", number=n, period=p) for n, p in swapped[:8]))
+        log.warning("回答數字標錯季別", extra={"fields": {
+            "node": "generate", "qid": _qid(state["question"]), "count": len(swapped)}})
     number_note = ""
     if unverified := unverified_numbers(body, evidence, skip):
         items = t(lang, "list_sep").join(unverified[:8])
@@ -1973,7 +2024,7 @@ def generate(state: GraphState) -> GraphState:
         number_note = t(lang, "number_unverified", items=items)
         log.warning("回答數字未在來源中找到", extra={"fields": {
             "node": "generate", "qid": _qid(state["question"]), "count": len(unverified)}})
-    lead_note = "\n\n".join(filter(None, (figures, period_note, number_note)))
+    lead_note = "\n\n".join(filter(None, (figures, period_note, swapped_note, number_note)))
     if lead_note:
         note_prefix += f"{lead_note}\n\n"
     if truncated:
@@ -1999,7 +2050,7 @@ def generate(state: GraphState) -> GraphState:
             "companies": len(state.get("companies") or [])}})
     return {**state, "answer": note_prefix + answer, "allowed_fields": fields,
             "generate_truncated": truncated, "quarter_note": quarter_note,
-            "lead_note": lead_note}
+            "lead_note": lead_note, "body_fixes": fixes}
 
 
 def no_result(state: GraphState) -> GraphState:

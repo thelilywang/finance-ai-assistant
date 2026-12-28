@@ -502,6 +502,8 @@ async def on_message(message: cl.Message):
     if final_state:
         # 串流內容是模型原始 token，generate 做的期間更正要在這裡補一次
         msg.content = fix_periods(msg.content, [d["content"] for d in final_state["retrieved"]])
+        for old, new in final_state.get("body_fixes") or []:
+            msg.content = msg.content.replace(old.replace("~", "～"), new.replace("~", "～"))
         await _send_with_sources(msg, final_state, message.content, content_lang)
 
     await msg.send()

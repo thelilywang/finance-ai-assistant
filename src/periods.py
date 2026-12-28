@@ -9,6 +9,7 @@ from __future__ import annotations
 import datetime as dt
 import re
 from decimal import Decimal
+from typing import NamedTuple
 
 _QUARTER_NUM = {"一": 1, "二": 2, "三": 3, "四": 4,
                 "first": 1, "second": 2, "third": 3, "fourth": 4}
@@ -88,6 +89,8 @@ _PART_YEAR = re.compile(r"[上下]半年|Q[1-4]|季|月|最新|目前|至今|累
 _FORECAST = re.compile(r"展望|預估|預期|預測|預計|財測|目標|forecast|outlook|guidance|estimate|expect", re.I)
 _LACKING = re.compile(r"缺乏|缺少|沒有|無法|未提供|未包含|尚無|並無|\b(?:no|not|lacks?|lacking|missing|without)\b", re.I)
 _CLAUSE = re.compile(r"，|,\s")
+# 「115 年（2026 年）第 2 季」「2026 年（115 年）第 2 季」：同一年寫兩次，只留西元
+_TWO_YEARS = re.compile(r"1[1-4]\d\s*年\s*[（(]\s*(20\d\d)\s*年?\s*[）)]|(20\d\d)\s*年?\s*[（(]\s*1[1-4]\d\s*年\s*[）)]")
 _COMPARED = re.compile(r"(?:比|較|跟|與|than|versus|vs\.?|to|from|over)\s*$", re.I)
 
 
@@ -127,8 +130,26 @@ def named_years(question: str, company: str,
     return list(dict.fromkeys(years))
 
 
+class Segment(NamedTuple):
+    text: str
+    period: tuple[int, int] | None  # 庫內的 (年, 季)；庫內沒有的期間為 None
+    start: int  # 連同期間標籤在回答中的起訖
+    end: int
+    sentence: str
+
+
 def misdated_segments(answer: str, available: dict) -> list[str]:
-    """回答中掛在「庫內沒有的期間」名下的文字片段，供核對其中的數字。
+    """回答中掛在「庫內沒有的期間」名下的文字片段，供核對其中的數字。"""
+    return [s.text for s in _period_segments(answer, available) if s.period is None]
+
+
+def quarter_segments(answer: str, available: dict) -> list[Segment]:
+    """回答中掛在庫內某一季名下的文字片段。"""
+    return [s for s in _period_segments(answer, available) if s.period]
+
+
+def _period_segments(answer: str, available: dict) -> list[Segment]:
+    """回答中每個期間名下的文字片段；判斷不了的期間不列。
 
     available 是庫內有的 {(年, 季): 期末日}。數字算在同一句裡前一個期間名下；期間寫在
     數字後的括號裡則算前面那段。「較 2025 年同期」是比較基準，不算；「缺乏 2025 Q2 數據，
@@ -137,38 +158,45 @@ def misdated_segments(answer: str, available: dict) -> list[str]:
     ends = {end.year for end in available.values() if end}  # 美股回答常改寫日曆年
     years = {y for y, _ in available}
 
-    def is_missing(m: re.Match, year: int | None, quarter: int | None, after: str) -> bool:
+    def period_of(m: re.Match, year: int | None, quarter: int | None, after: str):
+        """庫內的 (年, 季)；庫內沒有的期間回 None；其餘回 False。"""
         if year is None or (year in ends and "FY" not in m[0].upper()):
             return False
         if quarter:
-            return (year, quarter) not in available
-        return year not in years or (
-            bool(re.match(r"\s*年?\s*(?:全年|整年|年度|full[- ]year)", after, re.I))
-            and (year, 4) not in available)
+            return (year, quarter) if (year, quarter) in available else None
+        whole = re.match(r"\s*年?\s*(?:全年|整年|年度|full[- ]year)", after, re.I)
+        return None if year not in years or (whole and (year, 4) not in available) else False
 
     found = []
-    for line in re.split(r"[。！？；;\n]|(?<=[.!?])\s+", answer):
-        marks = []  # (起, 訖, 是否庫內沒有)
-        for m in _NAMED_QUARTER.finditer(line):
-            year, quarter = named_quarters(m[0], "")[0]
-            marks.append((m.start(), m.end(), is_missing(m, year, quarter, "")))
+    answer = _TWO_YEARS.sub(lambda m: f"{m[1] or m[2]} 年".ljust(len(m[0])), answer)  # 補空白，位置不變
+    cuts = [(0, 0), *(m.span() for m in re.finditer(r"[。！？；;\n]|(?<=[.!?])\s+", answer)), (len(answer),) * 2]
+    for (_, base), (stop, _) in zip(cuts, cuts[1:], strict=False):
+        line = answer[base:stop]
+        marks = []  # (起, 訖, 期間)
+        named = [(m, *named_quarters(m[0], "")[0]) for m in _NAMED_QUARTER.finditer(line)]
+        # 「2026 年上半年 A，第 2 季 B」：整句只提到一個年份時，沒寫年份的季別就是那一年
+        mentioned = {y for _, y, _ in named if y} | {_year_of(m, None) for m in _YEAR.finditer(line)}
+        only_year = next(iter(mentioned)) if len(mentioned) == 1 else None
+        for m, year, quarter in named:
+            marks.append((m.start(), m.end(), period_of(m, year or only_year, quarter, "")))
         for m in _YEAR.finditer(line):
             if not any(start <= m.start() < end for start, end, _ in marks):
                 marks.append((m.start(), m.end(),
-                              is_missing(m, _year_of(m, None), None, line[m.end():])))
-        marks = sorted(m for m in marks if not _COMPARED.search(line[:m[0]]))
-        for i, (start, end, missing) in enumerate(marks):
+                              period_of(m, _year_of(m, None), None, line[m.end():])))
+        marks = sorted((m for m in marks if not _COMPARED.search(line[:m[0]])), key=lambda m: m[:2])
+        for i, (start, end, period) in enumerate(marks):
             in_brackets = line[:start].rstrip().endswith(("（", "("))
             previous = marks[i - 1][1] if i else 0
             following = marks[i + 1][0] if i + 1 < len(marks) else len(line)
-            if not missing:
+            if period is False:
                 continue
             if in_brackets:
-                found.append(line[previous:start])
+                found.append(Segment(line[previous:start], period, base + previous, base + end, line))
                 continue
             rest = _CLAUSE.split(line[end:following])[0]
             lacking = _LACKING.search(_CLAUSE.split(line[:start])[-1] + rest)
-            found.append(rest if lacking else line[end:following])
+            text = rest if lacking else line[end:following]
+            found.append(Segment(text, period, base + start, base + end + len(text), line))
     return found
 
 
