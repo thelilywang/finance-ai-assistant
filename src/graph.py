@@ -351,20 +351,24 @@ def rewrite_question(state: GraphState) -> GraphState:
     reask_block = _MARKET_REASK_RULE if _last_turn_is_market_reask(state["history"]) else ""
 
     codes = _explicit_tickers(state["question"])
-    ticker_block = "".join(
-        f"新問題明寫的 {c} 是{'／'.join(company_names(c)) or '另一家公司'}，改寫時照寫這個代號，"
-        "不可換成對話紀錄裡的其他公司。\n" for c in codes)
+    # 代號直接寫成「聯發科（2454）」給模型看。改用額外指令要求「照寫代號」時，模型會把
+    # 前一題的期間與指標弄丟（實測問 Q3 營收比 Q2，追問卻改寫成問毛利率）。
+    asked = state["question"]
+    for c in codes:
+        names = company_names(c)
+        if names and not any(n in asked for n in names):
+            asked = re.sub(rf"(?<![A-Za-z0-9]){c}(?![A-Za-z0-9])", f"{names[0]}（{c}）", asked)
 
     prompt = f"""以下是使用者與財經助理的對話紀錄，以及使用者的新問題。
 若新問題依賴上下文（例如「那毛利率呢？」），請改寫成一個不依賴上下文、可獨立理解的完整問題；
 若新問題本身已經獨立完整，原樣輸出即可。只輸出改寫後的問題，不要有其他文字。
 改寫只補回問句缺少的資訊，不得增加使用者沒問的東西；使用者只問單一市場（只講台股或
 只講美股）時，改寫後也只能有那一個市場，不可擅自擴成兩邊都要。
-{reask_block}{ticker_block}
+{reask_block}
 對話紀錄：
 {_format_history(state["history"])}
 
-新問題：{state['question']}
+新問題：{asked}
 """
     started = time.monotonic()
     try:

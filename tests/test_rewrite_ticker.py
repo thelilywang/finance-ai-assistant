@@ -34,3 +34,23 @@ def test_rewrite_keeps_explicit_ticker(monkeypatch, question, rewritten, expecte
     state = {"question": question, "history": [("台達電 2025 Q2", "ok")], "model": ""}
     assert graph.rewrite_question(state)["question"] == expected
     assert ("2025 是" in prompts[0]) is False
+
+
+@pytest.mark.parametrize("question, shown", [
+    ("那 2308 呢？", "新問題：那 台達電（2308）呢？"),
+    ("台達電 2308 呢？", "新問題：台達電 2308 呢？"),  # 使用者自己寫了名稱就不重複
+    ("那 2025 呢？", "新問題：那 2025 呢？"),
+])
+def test_rewrite_prompt_names_the_company(monkeypatch, question, shown):
+    """代號旁直接附公司名；另加指令會讓模型弄丟前一題的期間與指標。"""
+    prompts = []
+
+    class _LLM:
+        def invoke(self, prompt):
+            prompts.append(prompt)
+            return graph.AIMessage(content=question)
+
+    monkeypatch.setattr(graph, "_llms", lambda model: {"llm": _LLM()})
+    monkeypatch.setattr(graph, "_known_companies", lambda c: [])
+    graph.rewrite_question({"question": question, "history": [("2454 營收？", "ok")], "model": ""})
+    assert shown in prompts[0]
