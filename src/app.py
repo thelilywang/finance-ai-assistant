@@ -483,9 +483,11 @@ async def on_message(message: cl.Message):
                 await tracker.start()
                 msg = cl.Message(content="")
                 final_state = await _stream_answer(
-                    # market_confirmed 讓 rewrite_question 與 extract_filters 早退：問句沒變、
-                    # 市場已定，兩次 LLM 呼叫都是白跑。其餘抽取欄位沿用上一輪的結果。
-                    {**state, "market": picked, "companies": final_state["companies"],
+                    # market_confirmed 讓 rewrite_question 與 extract_filters 早退：市場已定，
+                    # 兩次 LLM 呼叫都是白跑。問句要帶上一輪改寫後的，否則追問「那 2330 呢？」
+                    # 會丟掉從前文補回的期間與指標。其餘抽取欄位也沿用上一輪的結果。
+                    {**state, "question": final_state["question"], "market": picked,
+                     "companies": final_state["companies"],
                      "ask_market": False, "messages": [], "market_confirmed": True,
                      "doc_type": final_state.get("doc_type"),
                      "news_since_days": final_state.get("news_since_days"),
