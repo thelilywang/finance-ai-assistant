@@ -122,8 +122,33 @@ def test_generate_puts_table_first(db, monkeypatch, timed_out):
 
     monkeypatch.setattr(graph, "_llms", lambda model: {"llm": _LLM()})
     monkeypatch.setattr(graph, "get_market_snapshots", lambda *a, **k: {})
-    monkeypatch.setattr(graph, "_quarter_note", lambda state, lang: "缺季說明")
+    monkeypatch.setattr(graph, "_period_gaps", lambda state, lang: ("缺季說明", {}))
     out = graph.generate({**STATE, "lang": "zh", "model": "", "retrieved": []})
     table = out["lead_note"]  # 照表抄的數字不會被標為找不到
     assert table.startswith("**關鍵數字（2379）**") and "⚠️" not in table
     assert out["answer"].startswith(f"缺季說明\n\n{table}\n\n") and table in prompts[0]
+
+
+def test_generate_corrects_swapped_quarter(db, monkeypatch):
+    """庫內兩季互相標錯：單一公司直接改成該季的值；多家公司分不出是哪家，只提醒。"""
+    class _LLM:
+        def invoke(self, prompt):
+            return graph.AIMessage(content="2026 Q1 單季營收 375.53 億元 [來源1]。")
+
+    monkeypatch.setattr(graph, "_llms", lambda model: {"llm": _LLM()})
+    monkeypatch.setattr(graph, "get_market_snapshots", lambda *a, **k: {})
+    doc = {"source": "TWSE-API:2379:115Q2", "content": "375.53 億元", "company": "2379",
+           "doc_type": "financial_report"}
+    one, two = (graph.generate({"question": "營收", "companies": companies, "lang": "zh", "model": "",
+                                "retrieved": [doc]}) for companies in (["2379"], ["2379", "2330"]))
+    assert "⚠️" not in one["lead_note"] and "375.53" not in one["body_fixes"][0][1]
+    assert one["body_fixes"][0][1] in one["answer"] and one["body_fixes"][0][0] not in one["answer"]
+    note = graph.t("zh", "number_fixed")
+    assert one["answer"].count(note) == 1 and note not in two["answer"]
+    # app 串流端：說明在免責聲明之前，沒改到就不加；存進 history 時註記要拿掉
+    streamed = graph.append_disclaimer("2026 Q1 單季營收 375.53 億元 [來源1]。", "zh")
+    shown = graph.apply_fixes(streamed, one["body_fixes"], "zh")
+    assert shown.index(note) < shown.index(graph.t("zh", "disclaimer"))
+    assert graph.apply_fixes("無關", one["body_fixes"], "zh") == "無關"
+    assert "＊" in shown and "＊" not in _trim_for_history(shown)
+    assert "375.53 億元（應為 2026 Q2 單季）" in two["lead_note"] and two["body_fixes"] == []

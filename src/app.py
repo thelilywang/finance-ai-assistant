@@ -19,9 +19,19 @@ from chainlit.data.sql_alchemy import SQLAlchemyDataLayer
 from chainlit.input_widget import Select
 
 from src import config, tracing
-from src.graph import _qid, _side_by_side, append_disclaimer, build_graph, failure_key, is_fetching, unique_sources
+from src.graph import (
+    _qid,
+    _side_by_side,
+    append_disclaimer,
+    apply_fixes,
+    build_graph,
+    failure_key,
+    is_fetching,
+    unique_sources,
+)
 from src.i18n import STRINGS, detect_lang, detect_question_lang, t
 from src.logging_setup import setup_logging
+from src.number_check import FIX_MARK
 from src.periods import fix_periods
 from src.tickers import is_tw_ticker
 from src.vectorstore import delete_news_older_than, delete_threads_older_than
@@ -180,6 +190,7 @@ def _trim_for_history(answer: str) -> str:
     """存入 history 前去掉關鍵數字表與趨勢觀點段落並截斷長度，控制 rewrite/generate prompt 的 token 消耗。"""
     answer = _KEY_FIGURES_BLOCK.sub("", answer)  # 否則表會吃掉大半長度
     answer = answer.split("## 📈", 1)[0].rstrip()
+    answer = re.sub(rf"\n\n{FIX_MARK} [^\n]*|{FIX_MARK}", "", answer)  # 更正註記留著，模型下一輪會照抄
     return answer[: config.HISTORY_ANSWER_MAX_CHARS]
 
 
@@ -502,6 +513,9 @@ async def on_message(message: cl.Message):
     if final_state:
         # 串流內容是模型原始 token，generate 做的期間更正要在這裡補一次
         msg.content = fix_periods(msg.content, [d["content"] for d in final_state["retrieved"]])
+        msg.content = apply_fixes(msg.content, [
+            (old.replace("~", "～"), new.replace("~", "～"))
+            for old, new in final_state.get("body_fixes") or []], content_lang)
         await _send_with_sources(msg, final_state, message.content, content_lang)
 
     await msg.send()

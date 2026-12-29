@@ -1,5 +1,6 @@
 """回答後核對數字。"""
 import time
+from decimal import Decimal
 
 import pytest
 from langchain_core.messages import AIMessage
@@ -7,7 +8,7 @@ from langchain_core.messages import AIMessage
 import src.config as _cfg
 import src.graph as _g
 from src.i18n import t
-from src.number_check import unverified_numbers
+from src.number_check import fix_swapped, misdated_numbers, unverified_numbers
 
 PDF = "data/202603_2330_AI1.pdf"
 FOXCONN = "data/202603_2317_AI1.pdf"
@@ -74,7 +75,7 @@ def test_generate_puts_note_first_after_quarter_note(monkeypatch, lang):
     monkeypatch.setattr(_g, "_llms", lambda model: {"llm": _Stub()})
     monkeypatch.setattr(_g, "get_market_snapshots", lambda codes, lang: {})
     monkeypatch.setattr(_g, "mixed_unit_sources", lambda sources: set())
-    monkeypatch.setattr(_g, "_quarter_note", lambda state, lang: "缺季說明")
+    monkeypatch.setattr(_g, "_period_gaps", lambda state, lang: ("缺季說明", {}))
     out = _g.generate({
         "question": "2330 營收?", "lang": lang, "companies": ["2330"], "peer_company": None,
         "market": "tw", "doc_type": None, "news_since_days": None, "answer_shape": None,
@@ -96,3 +97,96 @@ def test_generate_puts_note_first_after_quarter_note(monkeypatch, lang):
 def test_unitless_formula_and_rough_figures(answer, expected):
     evidence = [("SEC-XBRL:NVDA:1", "營業收入：1,158.44 億美元\n毛利：866.76 億美元")]
     assert unverified_numbers(answer, evidence) == expected
+
+
+TW_DB = {(2026, 1): None, (2026, 2): None, (2026, 3): None}
+
+
+@pytest.mark.parametrize("answer, expected", [
+    ("2025 Q3 單季營收 9,337.92 億元，2025 上半年累計 24,044.84 億元", ["9,337.92 億元", "24,044.84 億元"]),
+    ("2025 年第二季毛利率 35.6%", ["35.6%"]),
+    ("營收 9,337.92 億元（2025 Q3）", ["9,337.92 億元"]),
+    ("2026 全年營收 24,044.84 億元", ["24,044.84 億元"]),  # 缺 Q4
+    ("庫內沒有 2025 全年資料，2026 Q2 單季營收 9,337.92 億元", []),
+    ("2026 上半年累計 24,044.84 億元，較 2025 年同期成長 35.6%", []),
+    ("2026 Q2 營收 12,000 億元，年增 36%，2025 Q2 為基期", []),
+    ("2025 全年營收 3.81 兆元 [來源2]", []),  # 新聞有
+    ("最新單季營收 11,000 億元，2025 全年無資料", []),
+    ("本益比 25.3 倍，股價 1,500 元", []),
+])
+def test_misdated_numbers(answer, expected):
+    assert misdated_numbers(answer, TW_DB, ["2025 全年營收 3.81 兆元"]) == expected
+
+
+def test_misdated_numbers_us_calendar_year():
+    import datetime as dt
+    db = {(2027, 3): dt.date(2026, 10, 25)}
+    assert misdated_numbers("2026 Q3 營收 1,158.44 億美元", db, []) == []  # 改寫成日曆年
+    assert misdated_numbers("FY2026 Q3 營收 1,158.44 億美元", db, []) == ["1,158.44 億美元"]
+
+
+def test_misdated_numbers_allows_market_data():
+    # 台達電案例：即時市場數據的 EPS 落差涵蓋庫內沒有的期間
+    answer = "EPS 低於共識（如 2026 Q4 實際值低於預期 -13.51%）"
+    assert misdated_numbers(answer, TW_DB, []) == ["13.51%"]
+    assert misdated_numbers(answer, TW_DB, ["2026 Q4：實際 9.03、預期 10.44（-13.51%）"]) == []
+
+
+def test_misdated_numbers_skips_clause_saying_no_data():
+    # 台達電案例：前一分句說沒有該期間，後面分句講的是別的期間
+    for answer in ("儘管缺乏 2025 Q2 數據，但近期毛利率維持 34.1%", "There is no data for 2025 Q2, but margin was 34.1%"):
+        assert misdated_numbers(answer, TW_DB, []) == []
+    assert misdated_numbers("2025 Q2 沒有虧損且毛利率 34.1%", TW_DB, []) == ["34.1%"]
+    assert misdated_numbers("2025 Q2 表現穩健，毛利率 34.1%", TW_DB, []) == ["34.1%"]
+
+
+SWAP_COLUMNS = {
+    (2026, 2): [("2026 Q2 單季", {"revenue": Decimal(183_256_000_000), "gross": Decimal(65_000_000_000),
+                                "margin": Decimal("35.5"), "eps": Decimal("8.80")}),
+                ("2026 1～6 月累計", {"revenue": Decimal(342_609_000_000)})],
+    (2026, 3): [("2026 Q3 單季", {"revenue": Decimal(197_059_000_000), "gross": Decimal(67_155_000_000),
+                                "margin": Decimal("34.1"), "eps": Decimal("9.04")}),
+                ("2026 1～9 月累計", {"revenue": Decimal(539_668_000_000)})]}
+
+
+@pytest.mark.parametrize("answer, expected", [
+    # 台達電案例：毛利率也是 Q3 的，要一起換
+    ("- 115 年（2026 年）第 2 季單季營業收入為 1,970.59 億元、毛利率為 34.1% [來源1]。",
+     "- 115 年（2026 年）第 2 季單季營業收入為 1,832.56 億元＊、毛利率為 35.5%＊ [來源1]。"),
+    ("營收 1,832.56 億元 [來源1]（2026 Q3）", "營收 1,970.59 億元＊ [來源1]（2026 Q3）"),
+    # 粗體：註記要在 ** 外面
+    ("2026 Q2 單季營收為 **1,970.59 億元**的水準", "2026 Q2 單季營收為 **1,832.56 億元**＊的水準"),
+    ("2026 Q2 單季營收為 **1,970.59 億元**。", "2026 Q2 單季營收為 **1,832.56 億元**＊。"),
+    ("2026 Q2 營收 1970.6 億元，EPS 9.04 元", "2026 Q2 營收 1,832.6 億元＊，EPS 8.80 元＊"),
+    ("2026 Q2 累計營收 5,396.68 億元", "2026 Q2 累計營收 3,426.09 億元＊"),
+    # 沒寫年份的季別沿用同句唯一的年份
+    ("2026 年上半年累計營收 3,426.09 億元，第 2 季單季營收約 1,970 億元",
+     "2026 年上半年累計營收 3,426.09 億元，第 2 季單季營收約 1,833 億元＊"),
+    # 另一句寫對的同一個數字不可被動到
+    ("2026 Q3 營收 1,970.59 億元。2026 Q2 營收 1,970.59 億元。",
+     "2026 Q3 營收 1,970.59 億元。2026 Q2 營收 1,832.56 億元＊。"),
+])
+def test_fix_swapped_rewrites(answer, expected):
+    fixes, left = fix_swapped(answer, dict.fromkeys(SWAP_COLUMNS), SWAP_COLUMNS)
+    for old, new in fixes:
+        answer = answer.replace(old, new)
+    assert (answer, left) == (expected, [])
+
+
+@pytest.mark.parametrize("answer, left", [
+    ("2026 Q2 營收 1,970.59 億元，年增 7.5%", True),  # 增減幅跟著錯的數字，換不了
+    ("2026 Q2 營收 1,970.59 億元，創新高", True),
+    ("2026 Q2 營收 1,970.59 億元，毛利率 40.2%", True),
+    ("2026 Q2 訂單 1,970.59 億元", True),
+    ("2025 年營收下滑，2026 年回穩，第 2 季營收 1,970.59 億元", False),  # 兩個年份，不猜是哪一年
+    ("2026 Q2 累計營收 1,970.59 億元", True),
+    ("2026 Q2 營收 1,970.59 億元（2026 Q3）", True),  # 兩個標籤矛盾，不猜
+    ("2026 Q2 營收 1,832.56 億元，2026 Q3 營收 1,970.59 億元", False),
+    ("2026 Q3 營收 1,970.59 億元，高於上一季的 1,832.56 億元", False),
+    ("營收由 2026 Q2 的 1,832.56 億元增至 1,970.59 億元", False),
+    ("2026 上半年累計 3,426.09 億元", False),
+    ("2026 Q2 訂單約 2,000 億元", False),
+])
+def test_fix_swapped_only_reports(answer, left):
+    fixes, found = fix_swapped(answer, dict.fromkeys(SWAP_COLUMNS), SWAP_COLUMNS)
+    assert fixes == [] and found == ([("1,970.59 億元", "2026 Q3 單季")] if left else [])
