@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import datetime as dt
 import re
+from collections.abc import Iterable
 from decimal import Decimal
 from typing import NamedTuple
 
@@ -81,6 +82,14 @@ def named_quarters(question: str, company: str,
     return list(dict.fromkeys(found))
 
 
+_EACH_QUARTER = re.compile(r"(?:每一?|各|逐)個?季|歷季|(?:each|every|all|by)\s+quarters?\b", re.I)
+_FIRST_HALF = re.compile(r"上半年|first half|\bH1\b", re.I)
+_SECOND_HALF = re.compile(r"下半年|second half|\bH2\b", re.I)
+_NINE_MONTHS = re.compile(r"前[三3]季|first three quarters|(?:first )?nine months", re.I)
+_QOQ = re.compile(r"季[增減]|季成長|[上前]一?季(?!度?財報)|QoQ|quarter[- ]over[- ]quarter|(?:previous|prior) quarter", re.I)
+_YOY = re.compile(r"年[增減]|年成長|去年同[期季]|YoY|year[- ]over[- ]year|year[- ]ago"
+                  r"|same (?:quarter|period) last year", re.I)
+
 _YEAR = re.compile(
     r"(?<![A-Za-z])FY\s?(?P<fy>(?:20)?\d\d)(?!\d)|(?<!\d)(?P<year>20\d\d)(?![\d/\-])"
     r"|(?<!\d)(?P<roc>1[1-4]\d)(?=\s*年)|(?P<rel>今年|去年(?!同)|前年|this year|last year)", re.I)
@@ -128,6 +137,48 @@ def named_years(question: str, company: str,
     if not years and whole and not _YEAR.search(text):
         years = [(None, True)]
     return list(dict.fromkeys(years))
+
+
+def asks_quarters(question: str, company: str) -> bool:
+    """問句有沒有指到特定季度，含「每一季」「上半年」「前三季」。"""
+    return bool(named_quarters(question, company)) or any(
+        p.search(question) for p in (_EACH_QUARTER, _FIRST_HALF, _SECOND_HALF, _NINE_MONTHS))
+
+
+def asked_quarters(question: str, company: str, keys: Iterable[tuple[int, int]],
+                   this_year: int | None = None) -> tuple[list, list[tuple[int, int]]]:
+    """回答要用到的季度 -> (問到的 (年, 季), 算季增、年增要比較的 (年, 季))。
+
+    keys 是庫內有的季度。半年、前三季取累計到該季的財報；「每一季」只列到庫內最新一季。
+    沒寫年度取庫內最新的該季，庫內沒有時年為 None。
+    """
+    keys = set(keys)
+    latest = max(keys, default=None)
+    asked = [(max((k[0] for k in keys if k[1] == q), default=None) if y is None else y, q)
+             for y, q in named_quarters(question, company, this_year)]
+    if not latest:
+        return asked, []
+    text = re.sub(rf"(?<!\d){re.escape(company)}(?!\d)", " ", _NAMED_QUARTER.sub(" ", question))
+    years = [_year_of(m, this_year) for m in _YEAR.finditer(text) if not _COMPARED.search(text[:m.start()])]
+    for year in dict.fromkeys(years or [asked[0][0] if asked and asked[0][0] else latest[0]]):
+        if _EACH_QUARTER.search(text):
+            asked += [(year, q) for q in range(1, 5) if (year, q) <= latest]
+        if _FIRST_HALF.search(text):
+            asked.append((year, 2))
+        if _SECOND_HALF.search(text):
+            asked += [(year, q) for q in (3, 4) if (year, q) <= latest]
+        if _NINE_MONTHS.search(text):
+            asked.append((year, 3))
+    asked = list(dict.fromkeys(asked))
+    compared: list[tuple[int, int]] = []
+    # 「預估季增」問的是還沒公布的季度；三季以上的表本身就看得出趨勢
+    if len(asked) <= 2 and not _FORECAST.search(question):
+        for year, quarter in asked or [latest]:
+            if year and _QOQ.search(text):
+                compared.append((year, quarter - 1) if quarter > 1 else (year - 1, 4))
+            if year and _YOY.search(text):
+                compared.append((year - 1, quarter))
+    return asked, [k for k in dict.fromkeys(compared) if k not in asked]
 
 
 class Segment(NamedTuple):

@@ -43,19 +43,19 @@ from .i18n import t
 from .key_figures import render, tw_columns, us_columns
 from .logging_setup import log_duration
 from .market import get_adr_premium, get_market_snapshot, get_market_snapshots
-from .number_check import fix_swapped, misdated_numbers, unverified_numbers
-from .periods import fix_periods, named_quarters, named_years, source_quarter, strip_quarters
+from .number_check import fix_adr_eps, fix_swapped, misdated_numbers, unverified_numbers
+from .periods import asked_quarters, asks_quarters, fix_periods, named_years, source_quarter, strip_quarters
 from .rerank import rerank
 from .tickers import (
     ADR_RATIO, COMPANY_NAMES, DUAL_LISTED_NAMES, OTC_ONLY_NAMES, TW_US_DUAL_LISTED, dual_listed_peer, is_tw_ticker,
     ALL_NAMES, company_names, normalize_ticker, otc_adr_of,
 )
 from .tracing import node_span
-from .tw_amounts import annotate, is_tw_pdf, quarter_pair, single_quarter_note
+from .tw_amounts import annotate, annotate_adr, is_tw_pdf, quarter_pair, single_quarter_note
 from .usd_amounts import annotate_usd
 from .vectorstore import (
-    income_statement_texts, list_sources, mixed_unit_sources, pool, similarity_search,
-    statement_chunks,
+    income_statement_texts, list_sources, mixed_unit_sources, nt_thousand_sources, pool,
+    similarity_search, statement_chunks,
 )
 
 
@@ -799,18 +799,58 @@ def _resolve_quarters(question: str, company: str) -> tuple[list[str], list, dic
 
     沒指名季度時三者皆空且不查庫。
     """
-    if not named_quarters(question, company):
+    if not asks_quarters(question, company):
         return [], [], {}
     by_quarter, available, this_year = _report_quarters(company)
-    sources: list[str] = []
-    missing = []
-    for year, quarter in named_quarters(question, company, this_year):
-        keys = [k for k in by_quarter if k[1] == quarter and year in (None, k[0])]
-        if keys:
-            sources += by_quarter[max(keys)]  # 沒寫年度取庫內最新的該季
-        else:
-            missing.append((year, quarter))
+    asked, compared = asked_quarters(question, company, by_quarter, this_year)
+    sources = [s for k in asked + compared for s in by_quarter.get(k, [])]
+    # 比較用的季度缺了不算缺口：財報本身就有去年同期欄
+    missing = [k for k in asked if k not in by_quarter]
     return list(dict.fromkeys(sources)), missing, available
+
+
+_backfill_failed: dict[tuple[str, int, int], dt.date] = {}  # 當天抓不到的不重試
+
+
+def _quarters_to_fetch(question: str, company: str) -> list[tuple[int, int]]:
+    """台股：本題用得到、但庫內沒有結構化數字的季度。含前一季，因為單季要用兩季累計相減。"""
+    by_quarter, _, _ = _report_quarters(company)
+    asked, compared = asked_quarters(question, company, by_quarter)
+    years = [(y or max(by_quarter)[0], 4) for y, whole in named_years(question, company)
+             if whole and (y or by_quarter)]
+    wanted = [k for k in asked + compared + years if k[0]] or ([max(by_quarter)] if by_quarter else [])
+    wanted += [(y, q - 1) for y, q in wanted if q > 1]
+    today = dt.date.today()
+    return [(y, q) for y, q in dict.fromkeys(wanted)
+            if dt.date(y, q * 3, 28) < today and _backfill_failed.get((company, y, q)) != today
+            and not any(s.startswith("TWSE-API:") for s in by_quarter.get((y, q), []))][:8]
+
+
+def fill_quarters(state: GraphState) -> GraphState:
+    """台股問到的季度庫內沒有就先補抓；抓不到照舊由 _period_gaps 說明缺口。"""
+    if "news" in (state.get("doc_type"), state.get("answer_shape")):
+        return state
+    for company in dict.fromkeys(_side_by_side(state)):
+        if not is_tw_ticker(company) or _market_conflicts(company, state.get("market")):
+            continue
+        started = time.monotonic()
+        try:
+            quarters = _quarters_to_fetch(state["question"], company)
+            if not quarters:
+                continue
+            from .update import fetch_mops_quarter  # 延遲 import，避免循環依賴
+
+            with ThreadPoolExecutor(max_workers=2, thread_name_prefix="backfill") as executor:
+                results = list(executor.map(lambda k, c=company: fetch_mops_quarter(c, *k), quarters))
+            for key, result in zip(quarters, results, strict=True):
+                if not result.ok:
+                    _backfill_failed[company, *key] = dt.date.today()
+            log_duration(log, "補抓季度財報", started, node="fill_quarters", company=company,
+                         quarters=quarters, ok=[r.ok for r in results])
+        except Exception as e:  # noqa: BLE001  補抓失敗不可讓整題失敗
+            log.warning("補抓季度財報失敗", extra={"fields": {
+                "node": "fill_quarters", "company": company, "error": str(e)}})
+    return state
 
 
 def _missing_years(question: str, company: str) -> tuple[list[tuple[int, list[int]]], dict]:
@@ -900,10 +940,12 @@ def _build_key_figures(question: str, company: str, lang: str) -> str:
         elif not tw:
             undated.append(row)
 
-    if named_quarters(question, company):
-        hit = set(_resolve_quarters(question, company)[0])
-        keys = sorted(k for k, rows in by_quarter.items() if any(r["source"] in hit for r in rows))[-3:]
-    elif _OTHER_PERIOD_RE.search(question.replace(company, "")):  # 2002 這類代號不是年份
+    this_year = _report_quarters(company)[2]
+    asked, compared = asked_quarters(question, company, by_quarter, this_year)
+    asked += [(y, 4) for y, whole in named_years(question, company, this_year) if whole and y]
+    if any(k in by_quarter for k in asked):
+        keys = sorted(k for k in {*asked, *compared} if k in by_quarter)[-4:]
+    elif asked or _OTHER_PERIOD_RE.search(question.replace(company, "")):
         return ""
     elif by_quarter:
         keys = [max(by_quarter)]
@@ -911,13 +953,33 @@ def _build_key_figures(question: str, company: str, lang: str) -> str:
         newest = max((str(r.get("published_at") or "") for r in by_quarter[keys[0]]), default="")
         if any(str(r.get("published_at") or "") > newest for r in undated):
             return ""
+        keys = sorted({*keys, *(k for k in compared if k in by_quarter)})
     else:
         keys = []
 
     plan, quarters = _quarter_columns(company, by_quarter, keys, lang)
     if not any(p[2] for p in plan):
         return ""
-    return render(company, quarters, tw, any(p[4] for p in plan), lang)
+    growth = _growth_lines(dict(zip(keys, quarters, strict=True)), compared, lang)
+    if len(quarters) > 2:  # 欄位太多：累計只留最後一季
+        quarters = [c[:1] for c in quarters[:-1]] + quarters[-1:]
+    table = render(company, quarters, tw, any(p[4] for p in plan), lang)
+    return "\n\n".join([table, *growth]) if table else ""
+
+
+def _growth_lines(columns: dict, compared: list, lang: str) -> list[str]:
+    """問到季增、年增時由程式算好單季營收增減率，不讓模型自己算。"""
+    lines = []
+    for (year, quarter), cells in columns.items():
+        previous = (year, quarter - 1) if quarter > 1 else (year - 1, 4)
+        for name, base in (("figures_qoq", previous), ("figures_yoy", (year - 1, quarter))):
+            if base not in compared or base not in columns or (year, quarter) in compared:
+                continue
+            new, old = cells[0][1].get("revenue"), columns[base][0][1].get("revenue")
+            if new is not None and old:
+                lines.append(t(lang, name, new=f"{year} Q{quarter}", old=f"{base[0]} Q{base[1]}",
+                               rate=f"{(new / old - 1) * 100:+.1f}%"))
+    return lines
 
 
 def _quarter_columns(company: str, by_quarter: dict, keys: list, lang: str) -> tuple[list, list]:
@@ -1846,12 +1908,16 @@ def generate(state: GraphState) -> GraphState:
     raw = income_statement_texts(pairs) if pairs else {}
     tw_pdfs = [s for s in ordered if is_tw_pdf(s)]
     mixed = mixed_unit_sources(tw_pdfs) if tw_pdfs else set()
+    adr_filings = [s for s in ordered if s.startswith("EDGAR:") and s.split(":")[1] in ADR_RATIO]
+    adr_thousands = nt_thousand_sources(adr_filings) if adr_filings else set()
     for idx, src in enumerate(ordered, start=1):
         docs = [d for d in state["retrieved"] if d["source"] == src]
         date = docs[0].get("published_at") or "日期未知"
         # 台股申報的仟元金額先換算好再給模型（見 tw_amounts）
         annotated = [annotate(d["content"], src, lang, src in mixed) for d in docs]
         # 英文金額另標中文單位（見 usd_amounts）；不併入 annotated，以免下面誤判為台股換算
+        if src in adr_thousands:
+            annotated = [annotate_adr(c, lang) for c in annotated]
         contents = "\n".join(annotate_usd(c, src, lang) for c in annotated)
         header = f"[{src_label}{idx}] {src}（{date}）"
         year, quarter = docs[0].get("fiscal_year"), docs[0].get("fiscal_quarter")
@@ -2056,9 +2122,17 @@ def generate(state: GraphState) -> GraphState:
             period_note = t(lang, "number_misdated", items=t(lang, "list_sep").join(misdated[:8]))
             log.warning("回答數字標成庫內沒有的期間", extra={"fields": {
                 "node": "generate", "qid": _qid(state["question"]), "count": len(misdated)}})
+    # ADR 申報的每股盈餘是新台幣、每普通股；模型會寫成美元，與 ADR 的美元 EPS 差好幾倍
+    if adr_filings:
+        filed = [d["content"] for d in state["retrieved"] if d["source"] in adr_filings]
+        usd = [market_block, *(d["content"] for d in state["retrieved"] if d["source"] not in adr_filings)]
+        eps_fixes = fix_adr_eps(body, filed, usd, lang)
+    else:
+        eps_fixes = []
     fixes, swapped = [], []
     if "news" not in (state.get("doc_type"), state.get("answer_shape")):
         fixes, swapped = _swapped_numbers(body, asked, skip, lang)
+    fixes = eps_fixes + fixes
     if fixes:
         body = apply_fixes(body, fixes, lang)
         evidence += [("key_figures", new) for _, new in fixes]
@@ -2169,6 +2243,7 @@ async def build_graph():
     graph.add_node("ask_market", node_span(ask_market))
     graph.add_node("off_topic", node_span(off_topic))
     graph.add_node("ask_company", node_span(ask_company))
+    graph.add_node("fill_quarters", node_span(fill_quarters))
     graph.add_node("agent", node_span(agent))
     graph.add_node("tools", ToolNode(tools))
     graph.add_node("assemble", node_span(assemble))
@@ -2182,8 +2257,9 @@ async def build_graph():
     graph.add_conditional_edges(
         "resolve_market", route_after_resolve_market,
         {"ask_market": "ask_market", "ask_company": "ask_company",
-         "off_topic": "off_topic", "agent": "agent"},
+         "off_topic": "off_topic", "agent": "fill_quarters"},
     )
+    graph.add_edge("fill_quarters", "agent")
     graph.add_conditional_edges(
         "agent", agent_route, {"tools": "tools", "assemble": "assemble"},
     )

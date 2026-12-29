@@ -66,6 +66,17 @@ def mixed_unit_sources(sources: list[str]) -> set[str]:
         return {row[0] for row in cur.fetchall()}
 
 
+def nt_thousand_sources(sources: list[str]) -> set[str]:
+    """這些來源中，報表以「新台幣仟元」計、且沒有百萬元報表的（ADR 發行公司的 SEC 申報）。"""
+    with get_connection() as conn:
+        cur = conn.execute(
+            "SELECT source FROM doc_chunks WHERE source = ANY(%s) GROUP BY source"
+            " HAVING bool_or(content ~* 'in\\s+thousands\\s+of\\s+new\\s+taiwan')"
+            " AND NOT bool_or(content ~* 'in\\s+millions\\s+of\\s+new\\s+taiwan')",
+            (sources,))
+        return {row[0] for row in cur.fetchall()}
+
+
 def income_statement_texts(sources: list[str]) -> dict[str, str]:
     """這些 TWSE-API 來源的完整內文（{來源: 內文}）；算單季數字用，不受檢索有沒有撈到影響。"""
     with get_connection() as conn:

@@ -200,6 +200,13 @@ def fix_swapped(answer: str, available: dict, columns: dict[tuple[int, int], lis
     fixes, left = {}, {}
     for s in segments:
         claims = _claims(s.text)
+        # 該季沒有單季值時，模型會拿年初至今的累計值當單季
+        if len(cells := columns.get(s.period, [])) == 2 and not _CUMULATIVE.search(s.text):
+            (_, single), (ytd_header, ytd) = cells
+            missing = {"percent": ("margin",), "amount": ("revenue", "gross")}
+            left.update((raw, ytd_header) for raw, value, step, kind in claims for r in missing.get(kind, ())
+                        if r in ytd and r not in single and _ROW_NAMES[r].search(s.text)
+                        and _found(value, step, {ytd[r]}))
         # 兩位有效數字以內太粗略，會碰巧相符
         amounts = [c for c in claims if c[3] == "amount" and c[1] >= c[2] * 100]
         if s.period not in columns or any(matches(v, step, s.period) for _, v, step, _ in amounts):
@@ -260,6 +267,26 @@ def _swap_column(old: str, segment, claims: list, wrong: list, target: list[tupl
             # 標在粗體結尾之後：夾在 ** 裡面時，後面接中文字會讓粗體失效
             old = re.sub(re.escape(raw) + r"(\**)", lambda m, f=fixed: f"{f}{m[1]}{FIX_MARK}", old)
     return old
+
+
+_PER_SHARE = re.compile(r"(?:per share|\bEPS\b)[^A-Za-z]{0,120}", re.I)
+_USD_EPS = re.compile(r"(?:US\$\s?(?P<a>\d+\.\d\d)(?!\d)|(?<![\d.,])(?P<b>\d+\.\d\d)\s*美元)")
+
+
+def fix_adr_eps(answer: str, filings: list[str], others: list[str], lang: str) -> list[tuple[str, str]]:
+    """ADR 申報的每股盈餘（新台幣、每普通股）被寫成美元時改回正確幣別：[(原文, 更正後)]。
+
+    只認申報「per share／EPS」後面的數字，且股價、新聞等其他來源沒有同一個數字。
+    """
+    filed = {n for text in filings for m in _PER_SHARE.finditer(text) for n in re.findall(r"\d+\.\d\d(?!\d)", m[0])}
+    elsewhere = {n for text in others for n in re.findall(r"(?<![\d.])\d+\.\d\d(?!\d)", text)}
+    fixes = {}
+    for m in _USD_EPS.finditer(answer):
+        value = m["a"] or m["b"]
+        if value in filed - elsewhere:
+            fixes[m[0]] = (f"NT${value} per common share{FIX_MARK}" if lang == "en"
+                           else f"新台幣 {value} 元（每普通股）{FIX_MARK}")
+    return list(fixes.items())
 
 
 def unverified_numbers(answer: str, evidence: list[tuple[str, str]],
