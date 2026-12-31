@@ -17,3 +17,4 @@ def _no_source_listing(monkeypatch):
     import src.graph
 
     monkeypatch.setattr(src.graph, "list_sources", lambda *a, **k: [])
+    monkeypatch.setattr(src.graph, "nt_thousand_sources", lambda *a, **k: set())

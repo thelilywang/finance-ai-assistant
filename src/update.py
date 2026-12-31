@@ -27,6 +27,8 @@ from functools import lru_cache
 
 import requests
 import trafilatura
+from lxml import etree
+from lxml import html as lxml_html
 
 from . import config
 from .ingest import ingest_file, ingest_text
@@ -704,6 +706,50 @@ def fetch_tw_financials(co_id: str) -> FetchResult:
     log.warning(msg, extra={"fields": {
         "company": co_id, "source": "twse_api", "reason": "api_miss" if reachable else "api_down"}})
     return FetchResult(False, msg)
+
+
+MOPS_STATEMENT_URL = "https://mopsov.twse.com.tw/mops/web/ajax_t163sb04"
+
+
+def _mops_statement_row(page: bytes, co_id: str) -> dict | None:
+    """彙總綜合損益表頁面中該公司那一列 {科目: 值}；各產業表格欄位不同，照各表自己的表頭配對。"""
+    root = lxml_html.fromstring(page, parser=lxml_html.HTMLParser(encoding="utf-8"))
+    for table in root.xpath("//table[.//th]"):
+        names = [th.text_content().strip() for th in table.xpath(".//th")]
+        for tr in table.xpath(".//tr[td]"):
+            cells = [td.text_content().strip() for td in tr.xpath("./td")]
+            if cells[0] == co_id and len(cells) == len(names):
+                return {k: v for k, v in zip(names, cells, strict=True) if v not in ("", "--")}
+    return None
+
+
+def fetch_mops_quarter(co_id: str, year: int, quarter: int) -> FetchResult:
+    """補抓指定季度的綜合損益表（年初至該季累計）。OpenAPI 只給最新一季，舊季度要走這裡。
+
+    year 是西元年。來源名稱與內文格式同 fetch_tw_financials，讀取端不必分辨。
+    """
+    label = f"{year - 1911}Q{quarter}"
+    for market in ("sii", "otc"):
+        try:
+            resp = requests.post(MOPS_STATEMENT_URL, headers=BROWSER_UA, timeout=TIMEOUT, data={
+                "encodeURIComponent": 1, "step": 1, "firstin": 1, "off": 1, "isQuery": "Y",
+                "TYPEK": market, "year": year - 1911, "season": f"{quarter:02d}"})
+            resp.raise_for_status()
+            row = _mops_statement_row(resp.content, co_id)
+        except (requests.RequestException, etree.LxmlError) as e:
+            log.warning("MOPS 彙總損益表取得失敗", extra={"fields": {
+                "company": co_id, "period": label, "source": market, "reason": "mops_down", "error": str(e)}})
+            continue
+        if not row:
+            continue
+        formatted = _format_rows([("綜合損益表", {**row, "年度": str(year - 1911), "季別": str(quarter)})], co_id)
+        if formatted is None:
+            break
+        text, published_at, _ = formatted
+        ingest_text(text, source=f"TWSE-API:{co_id}:{label}", company=co_id,
+                    doc_type="financial_report", published_at=published_at)
+        return FetchResult(True, f"已補抓 {co_id} {label} 綜合損益表")
+    return FetchResult(False, f"公開資訊觀測站查無 {co_id} {label} 綜合損益表")
 
 
 def fetch_mops(co_id: str) -> FetchResult:

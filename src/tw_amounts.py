@@ -145,6 +145,29 @@ def annotate(content: str, source: str, lang: str, mixed: bool = False,
     return "\n".join(out)
 
 
+# ADR 申報（TSM）表格抽成一整行；US$ 開頭的是美元
+_ADR_AMOUNT_RE = re.compile(
+    r"(?<!US)(?P<dollar>\$\s*)?(?<!US\$)(?<!US\$ )(?<![\d,.])(?P<n>\d{1,3}(?:,\d{3}){2,})(?![\d,.]|\s*(?:元|shares))")
+_ADR_UNIT_RE = re.compile(r"in\s+thousands\s+of\s+new\s+taiwan\s+dollars", re.I)
+
+
+def annotate_adr(content: str, lang: str) -> str:
+    """ADR 發行公司申報的新台幣仟元金額換算成億元（en：million）；呼叫端先確認該份申報以仟元計。
+
+    $ 一併換成「新台幣」：留著「$ 12,703.80 億元」模型會讀成美元。
+    """
+    def convert(m: re.Match) -> str:
+        # 「…shares outstanding… (in thousands) 25,930,512」是股數；兩者之間有 $ 就是金額
+        before = content[max(0, m.start() - 250):m.start()]
+        if not m["dollar"] and re.search(r"\bshares\b[^$]*$", before, re.I):
+            return m[0]
+        value = int(m["n"].replace(",", ""))
+        return f"NT${value / 1e3:,.2f} million" if lang == "en" else f"新台幣 {value / 1e5:,.2f} 億元"
+
+    unit = "in New Taiwan Dollars, converted to millions" if lang == "en" else "金額為新台幣，已換算成億元"
+    return _ADR_AMOUNT_RE.sub(convert, _ADR_UNIT_RE.sub(unit, content))
+
+
 def quarter_pair(source: str) -> list[str]:
     """算單季所需的 [本季, 上一季] 來源；不是第 2～4 季的 TWSE-API 來源回空 list。"""
     m = re.fullmatch(r"(TWSE-API:\w+:\d+Q)([2-4])", source)
