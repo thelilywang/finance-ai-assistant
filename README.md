@@ -85,7 +85,8 @@ flowchart TD
     RM -->|"off-topic (not a finance question)"| OT[off_topic]
     RM -->|"dual-listed, market not stated"| AM[ask_market]
     RM -->|"filter extraction failed, no company recognized"| AC[ask_company]
-    RM -->|otherwise| AG[agent]
+    RM -->|otherwise| FQ[fill_quarters]
+    FQ --> AG[agent]
     AG -->|LLM picks a tool| TL[tools]
     AG -->|no tool call, or round limit reached| AS[assemble]
     TL -->|"news fresh enough (<=3d; must be today's when asked for 'latest'), or already re-fetched"| AS
@@ -227,7 +228,8 @@ flowchart TD
     RM -->|"離題（非財經問題）"| OT[off_topic]
     RM -->|"雙掛牌且未指明市場"| AM[ask_market]
     RM -->|"條件抽取失敗且認不出公司"| AC[ask_company]
-    RM -->|其餘情況| AG[agent]
+    RM -->|其餘情況| FQ[fill_quarters]
+    FQ --> AG[agent]
     AG -->|LLM 選定要呼叫的 tool| TL[tools]
     AG -->|不再呼叫 tool 或已達輪數上限| AS[assemble]
     TL -->|"新聞夠新（3 天內；問「最新」時須為今日）或本輪已補抓"| AS

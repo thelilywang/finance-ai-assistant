@@ -20,7 +20,7 @@ A local RAG assistant for stock financial reports and news, built with LangGraph
 - **Market decided at write time**: the `market` column is set once by the ingest layer, so TW and US data never mix.
 - **Anti-hallucination**: mandatory `[SourceN]` citations, probabilities forbidden, and the disclaimer appended by code rather than by the prompt.
 - **Observability**: JSON Lines logs plus Langfuse tracing. Prompt truncation was caught from token logs and `num_ctx` was chosen by A/B test: at 4096 every question was truncated to ~2050 tokens (0-1 decision-card fields, 0/4 citations); at 32768 there was no truncation, 9 fields and 4/4 citations.
-- **Testing**: pytest suite (38 `test_*.py` files) plus evaluation and benchmark scripts.
+- **Testing**: pytest suite (53 `test_*.py` files) plus evaluation and benchmark scripts.
 
 ### Architecture
 
@@ -32,7 +32,8 @@ flowchart TD
     RM -->|"off-topic (not a finance question)"| OT[off_topic]
     RM -->|"dual-listed, market not stated"| AM[ask_market]
     RM -->|"filter extraction failed, no company recognized"| AC[ask_company]
-    RM -->|otherwise| AG[agent]
+    RM -->|otherwise| FQ[fill_quarters]
+    FQ --> AG[agent]
     AG -->|LLM picks a tool| TL[tools]
     AG -->|no tool call, or round limit reached| AS[assemble]
     TL -->|"news fresh enough (<=3d; must be today's when asked for 'latest'), or already re-fetched"| AS
@@ -56,7 +57,7 @@ flowchart TD
 
 ### LangGraph node flow
 
-`rewrite_question → extract_filters → resolve_market → (off_topic | ask_market | ask_company | agent ⇄ tools → assemble → (generate | no_result))`
+`rewrite_question → extract_filters → resolve_market → (off_topic | ask_market | ask_company | fill_quarters → agent ⇄ tools → assemble → (generate | no_result))`
 
 | Node | Role |
 |---|---|
@@ -64,6 +65,7 @@ flowchart TD
 | `extract_filters` | LLM extracts company code (TW 4-digit or US ticker) / doc type from the question as retrieval filters (null = no filter); also extracts a `companies` list (every ticker named in the question; a TW/US dual-listed pair of the same company is collapsed to one) |
 | `resolve_market` | Aligns the company code to the market the user asked for, and decides whether this turn stops early: off-topic questions go to `off_topic`, dual-listed tickers with no market stated go to `ask_market`, and a failed filter extraction with no company recognized goes to `ask_company` |
 | `off_topic` | The question is outside finance (weather, recipes, chit-chat), judged by the `in_scope` field `extract_filters` already returns. Replies asking the user to rephrase; no retrieval, no fetching |
+| `fill_quarters` | For Taiwan tickers, checks whether the quarters the question asks about (single quarters, ranges, full years, and the prior or comparison quarters the calculations need) are in the database, and fetches missing ones from MOPS before retrieval. Decided by code, not the LLM; capped at 8 quarters per company. If a fetch fails, the flow continues and the answer states the gap |
 | `agent` | Binds the MCP tools to the LLM and lets it decide which tool to call and whether to call another. Freshness rules live in the tool docstrings (`src/mcp_server.py`), not in code. `_trim_for_llm` strips the structured `chunks` from the copy sent to the model, keeping only `summary_for_llm` — the full payload stays in state for `assemble`. Capped at 4 tool rounds. With multiple companies, the agent is instructed to search each ticker separately, freshness is judged per company, and the market re-ask is skipped |
 | `tools` | Runs the tool the LLM chose (`ToolNode`). Afterwards `route_after_tools` short-circuits straight to `assemble` when the retrieved news is clearly fresh enough (within 3 days, tightened to "must be today's" when the question carries a recency keyword), saving one redundant agent round; every other case — empty, no news, stale, undated, or a fetch tool just ran — goes back to `agent` so the LLM keeps the fetch decision |
 | `assemble` | Restores the tool results into the fields downstream nodes already expect: `retrieved` from the last `search_knowledge_base` call, plus `fetched`/`fetch_results` for `no_result` |
@@ -137,7 +139,7 @@ Re-running any command on the same source replaces old chunks (idempotent).
 
 ### Testing & evaluation
 
-- **pytest suite**: 38 `test_*.py` files under `tests/`, with no real Ollama or network calls; mocking uses `monkeypatch` and stdlib `unittest.mock`.
+- **pytest suite**: 53 `test_*.py` files under `tests/`, with no real Ollama or network calls; mocking uses `monkeypatch` and stdlib `unittest.mock`.
 - **Evaluation scripts** (hit the real DB or model; not collected by pytest): `tests/eval_extract_filters.py` (per-field accuracy of `extract_filters` on a fixed question set), `eval_rag_retrieval.py` (whether `search_knowledge_base` rules take effect, per category), `eval_multiturn_market.py` (whether a US follow-up still pulls back TW documents).
 - **Benchmark scripts**: `bench_retrieve.py` (`retrieve_context` latency, parallel vs sequential, cached vs uncached), `bench_chunk_tokens.py` (chunk token distribution under candidate `CHUNK_SIZE` values), `bench_adr_premium.py` (whether the model copies the program-computed ADR premium and EPS equivalent), `bench_cross_market_guard.py` (which prompt field carries the cross-market guard rule best).
 - Commands are in the [README](../README.md) Testing section.
@@ -174,7 +176,7 @@ Details for each item are in [MAINTENANCE_LOG](MAINTENANCE_LOG.md).
 - **市場別在寫入時決定**:`market` 欄於 ingest 層一次判定,台股與美股資料不會混用。
 - **抑制幻覺**:強制標示 `[來源N]` 引用、禁止輸出機率,免責聲明由程式追加,不依賴 prompt。
 - **可觀測性**:JSON Lines 日誌加 Langfuse 追蹤;由 token 日誌發現 prompt 被截斷,並以 A/B 測試選定 `num_ctx`:設為 4096 時每題皆被截至約 2050 token,決策卡僅 0~1 欄、引用 0/4;設為 32768 則無截斷、9 欄、引用 4/4。
-- **測試**:pytest 套件(38 個 `test_*.py`)加上評估與量測腳本。
+- **測試**:pytest 套件(53 個 `test_*.py`)加上評估與量測腳本。
 
 ### 架構
 
@@ -186,7 +188,8 @@ flowchart TD
     RM -->|"離題（非財經問題）"| OT[off_topic]
     RM -->|"雙掛牌且未指明市場"| AM[ask_market]
     RM -->|"條件抽取失敗且認不出公司"| AC[ask_company]
-    RM -->|其餘情況| AG[agent]
+    RM -->|其餘情況| FQ[fill_quarters]
+    FQ --> AG[agent]
     AG -->|LLM 選定要呼叫的 tool| TL[tools]
     AG -->|不再呼叫 tool 或已達輪數上限| AS[assemble]
     TL -->|"新聞夠新（3 天內；問「最新」時須為今日）或本輪已補抓"| AS
@@ -210,7 +213,7 @@ flowchart TD
 
 ### LangGraph 節點流程
 
-`rewrite_question → extract_filters → resolve_market → (off_topic | ask_market | ask_company | agent ⇄ tools → assemble → (generate | no_result))`
+`rewrite_question → extract_filters → resolve_market → (off_topic | ask_market | ask_company | fill_quarters → agent ⇄ tools → assemble → (generate | no_result))`
 
 | 節點 | 職責 |
 |---|---|
@@ -218,6 +221,7 @@ flowchart TD
 | `extract_filters` | 用 LLM 從問題抽出公司代號(台股 4 碼或美股 ticker)/文件類型作為檢索 filter(null 表示不過濾);另抽出 `companies` 清單(問題中提到的所有代號;同一公司的台美雙掛牌合併為一個) |
 | `resolve_market` | 把公司代號對齊到使用者要的市場,並決定本輪是否提前結束流程:離題問題轉 `off_topic`,雙掛牌卻沒指明市場轉 `ask_market`,條件抽取失敗又認不出公司轉 `ask_company` |
 | `off_topic` | 問題不在財經範圍(天氣、食譜、閒聊),依 `extract_filters` 一併抽出的 `in_scope` 判定。直接請使用者改問,本輪不檢索也不補抓 |
+| `fill_quarters` | 問台股時,先檢查問題需要的季度(單季、季度範圍、整年,以及計算要用的前一季與比較季度)庫內是否齊全,缺的在檢索前先從 MOPS 補抓。由程式判斷,不經 LLM;每家公司每次最多補 8 季。抓不到不會中斷流程,改在回答中說明缺哪一季 |
 | `agent` | 把 MCP tool 綁給 LLM,由它自行決定要呼叫哪個 tool、要不要再呼叫下一個。時效判準寫在 tool 的 docstring(`src/mcp_server.py`)而非程式碼裡。`_trim_for_llm` 會把送進模型的複本中的結構化 `chunks` 裁掉、只留 `summary_for_llm`,完整內容留在 state 供 `assemble` 使用。tool 呼叫上限 4 輪。問及多間公司時,agent 會被指示對每個代號分別檢索,時效逐公司判斷,並略過市場反問 |
 | `tools` | 執行 LLM 選定的 MCP tool(`ToolNode`)。之後由 `route_after_tools` 判斷:檢索到的新聞明顯夠新時(3 天內,`extract_filters` 抽出的時效窗在 7 天內時收緊為「必須是今天」)直接跳到 `assemble`,省下一輪重複的 agent 決策;其餘情況(全空、沒有新聞、已過期、日期不明,或剛跑完補抓 tool)一律回 `agent`,補抓與否仍由 LLM 決定 |
 | `assemble` | 把 tool 回傳結果還原成下游節點原本就在用的欄位:`retrieved` 取最後一次 `search_knowledge_base` 的結果,另填 `fetched`/`fetch_results` 供 `no_result` 使用 |
@@ -291,7 +295,7 @@ created_at TIMESTAMPTZ
 
 ### 測試與評估
 
-- **pytest 套件**:`tests/` 下共 38 個 `test_*.py`,不呼叫真實的 Ollama 或網路;mock 一律使用 `monkeypatch` 與標準庫 `unittest.mock`。
+- **pytest 套件**:`tests/` 下共 53 個 `test_*.py`,不呼叫真實的 Ollama 或網路;mock 一律使用 `monkeypatch` 與標準庫 `unittest.mock`。
 - **評估腳本**(打真實資料庫或模型,不被 pytest 收集):`tests/eval_extract_filters.py`(`extract_filters` 對固定題組的逐欄正確率)、`eval_rag_retrieval.py`(`search_knowledge_base` 的檢索規則依類別是否生效)、`eval_multiturn_market.py`(多輪追問時,問美股是否仍撈回台股資料)。
 - **量測腳本**:`bench_retrieve.py`(`retrieve_context` 並行 vs 循序、快取 vs 無快取的耗時)、`bench_chunk_tokens.py`(不同 `CHUNK_SIZE` 下 chunk 的 token 分佈)、`bench_adr_premium.py`(模型是否照抄程式算好的 ADR 溢價與 EPS 等值)、`bench_cross_market_guard.py`(跨市場防線規則掛在哪一欄最有效)。
 - 執行指令請見 [README](../README.md) 的「測試」一節。

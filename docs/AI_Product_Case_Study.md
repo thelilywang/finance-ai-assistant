@@ -549,6 +549,10 @@ resolve_market
 
 ↓
 
+fill_quarters
+
+↓
+
 agent ⇄ tools     (the LLM decides which MCP tool to call, and whether to fetch more)
 
 ↓
@@ -793,7 +797,8 @@ flowchart TD
     RM -->|"off-topic (not a finance question)"| OT[off_topic]
     RM -->|"dual-listed, market not stated"| AM[ask_market]
     RM -->|"filter extraction failed, no company recognized"| AC[ask_company]
-    RM -->|otherwise| AG[agent]
+    RM -->|otherwise| FQ[fill_quarters]
+    FQ --> AG[agent]
     AG -->|LLM picks a tool| TL[tools]
     AG -->|no tool call, or round limit reached| AS[assemble]
     TL -->|"news fresh enough (<=3d; must be today's when asked for 'latest'), or already re-fetched"| AS
@@ -830,12 +835,13 @@ The architecture consists of four major layers:
 
 Workflow:
 
-`rewrite_question → extract_filters → resolve_market → (off_topic | ask_market | ask_company | agent ⇄ tools → assemble → (generate | no_result))`
+`rewrite_question → extract_filters → resolve_market → (off_topic | ask_market | ask_company | fill_quarters → agent ⇄ tools → assemble → (generate | no_result))`
 
 | Node | Role |
 |---|---|
 | `rewrite_question` | With chat history, rewrites a follow-up ("what about margins?") into a standalone question so embedding retrieval works; passes through when history is empty |
 | `extract_filters` | LLM extracts company code (TW 4-digit or US ticker) / doc type from the question as retrieval filters (null = no filter) |
+| `fill_quarters` | For Taiwan tickers, checks whether the quarters the question asks about (single quarters, ranges, full years, and the prior or comparison quarters the calculations need) are in the database, and fetches missing ones from MOPS before retrieval. Decided by code, not the LLM; capped at 8 quarters per company. If a fetch fails, the flow continues and the answer states the gap |
 | `agent` | Binds the MCP tools to the LLM and lets it decide which tool to call and whether to call another. Freshness rules live in the tool docstrings (`src/mcp_server.py`), not in code. `_trim_for_llm` strips the structured `chunks` from the copy sent to the model, keeping only `summary_for_llm` — the full payload stays in state for `assemble`. Capped at 4 tool rounds |
 | `tools` | Runs the tool the LLM chose (`ToolNode`). Afterwards `route_after_tools` short-circuits straight to `assemble` when the retrieved news is clearly fresh enough (within 3 days, tightened to "must be today's" when the question carries a recency keyword), saving one redundant agent round; every other case — empty, no news, stale, undated, or a fetch tool just ran — goes back to `agent` so the LLM keeps the fetch decision |
 | `assemble` | Restores the tool results into the fields downstream nodes already expect: `retrieved` from the last `search_knowledge_base` call, plus `fetched`/`fetch_results` for `no_result` |
@@ -1648,6 +1654,10 @@ resolve_market
 
 ↓
 
+fill_quarters
+
+↓
+
 agent ⇄ tools     (由 LLM 決定要呼叫哪個 MCP tool、要不要補抓資料)
 
 ↓
@@ -1891,7 +1901,8 @@ flowchart TD
     RM -->|"離題（非財經問題）"| OT[off_topic]
     RM -->|"雙掛牌且未指明市場"| AM[ask_market]
     RM -->|"條件抽取失敗且認不出公司"| AC[ask_company]
-    RM -->|其餘情況| AG[agent]
+    RM -->|其餘情況| FQ[fill_quarters]
+    FQ --> AG[agent]
     AG -->|LLM 選定要呼叫的 tool| TL[tools]
     AG -->|不再呼叫 tool 或已達輪數上限| AS[assemble]
     TL -->|"新聞夠新（3 天內；問「最新」時須為今日）或本輪已補抓"| AS
@@ -1928,12 +1939,13 @@ flowchart TD
 
 流程:
 
-`rewrite_question → extract_filters → resolve_market → (off_topic | ask_market | ask_company | agent ⇄ tools → assemble → (generate | no_result))`
+`rewrite_question → extract_filters → resolve_market → (off_topic | ask_market | ask_company | fill_quarters → agent ⇄ tools → assemble → (generate | no_result))`
 
 | 節點 | 職責 |
 |---|---|
 | `rewrite_question` | 根據對話歷史,把追問(例如「那毛利率呢?」)改寫成獨立完整的問題,讓 embedding 檢索能運作;歷史為空時直接通過 |
 | `extract_filters` | LLM 從問題中擷取公司代號(台股 4 碼或美股 ticker)/ 文件類型,作為檢索過濾條件(null 表示不過濾) |
+| `fill_quarters` | 問台股時,先檢查問題需要的季度(單季、季度範圍、整年,以及計算要用的前一季與比較季度)庫內是否齊全,缺的在檢索前先從 MOPS 補抓。由程式判斷,不經 LLM;每家公司每次最多補 8 季。抓不到不會中斷流程,改在回答中說明缺哪一季 |
 | `agent` | 把 MCP tool 綁給 LLM,由它自行決定要呼叫哪個 tool、要不要再呼叫下一個。時效判準寫在 tool 的 docstring(`src/mcp_server.py`)而非程式碼裡。`_trim_for_llm` 會把送進模型的複本中的結構化 `chunks` 裁掉、只留 `summary_for_llm`,完整內容留在 state 供 `assemble` 使用。tool 呼叫上限 4 輪 |
 | `tools` | 執行 LLM 選定的 MCP tool(`ToolNode`)。之後由 `route_after_tools` 判斷:檢索到的新聞明顯夠新時(3 天內,`extract_filters` 抽出的時效窗在 7 天內時收緊為「必須是今天」)直接跳到 `assemble`,省下一輪重複的 agent 決策;其餘情況(全空、沒有新聞、已過期、日期不明,或剛跑完補抓 tool)一律回 `agent`,補抓與否仍由 LLM 決定 |
 | `assemble` | 把 tool 回傳結果還原成下游節點原本就在用的欄位:`retrieved` 取最後一次 `search_knowledge_base` 的結果,另填 `fetched`/`fetch_results` 供 `no_result` 使用 |
